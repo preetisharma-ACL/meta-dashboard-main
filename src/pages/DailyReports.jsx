@@ -505,9 +505,14 @@ export default function DailyReports() {
   const hasNetFields = () =>
     ledger().rows.some((r) => r.wire && "replaced_credit" in r.wire);
   const showNet = () => isHybridReport() && hasNetFields();
-  // "Billable" is the same field (billable_leads) under either name; for a
-  // hybrid client it is named for what the client reads it as.
+  // Two different fields under the one column. Non-hybrid: "Billable" is
+  // billable_leads, the billed count. Hybrid: "Net leads" is net_leads
+  // (generated − every replacement) — billable_leads stays = generated there,
+  // because the replacements are credited as money, not deducted from the
+  // count. Older backends without net_leads fall back to billable_leads (see
+  // netLeads in ledgerCells).
   const billableColLabel = () => (showNet() ? "Net leads" : "Billable");
+  const leadsAfterReplaced = (r) => (showNet() ? r.netLeads : r.billableLeads);
 
   // One sentence, used on the column header and its preview/PDF counterparts,
   // so the same caveat travels with the number wherever it is read.
@@ -862,7 +867,7 @@ export default function DailyReports() {
     const base = [];
     if (showRaw()) base.push(exp(r.metaLeads), exp(r.fedLeads));
     base.push(exp(r.leads));
-    if (showReplacement()) base.push(exp(r.replacedLeads), exp(r.billableLeads));
+    if (showReplacement()) base.push(exp(r.replacedLeads), exp(leadsAfterReplaced(r)));
     if (showRaw()) base.push(exp(r.rawCpl));
     base.push(exp(r.cpl));
     if (showNet()) base.push(exp(r.netCpl));
@@ -1456,7 +1461,7 @@ export default function DailyReports() {
                             {credit(row.replacedLeads)}
                           </td>
                           <td class="p-3 font-bold text-gray-800 dark:text-gray-100">
-                            {count(row.billableLeads)}
+                            {count(leadsAfterReplaced(row))}
                           </td>
                         </Show>
 
@@ -1558,7 +1563,7 @@ export default function DailyReports() {
                         {credit(totals().replacedLeads)}
                       </td>
                       <td class="p-3 text-green-700 dark:text-green-300 font-bold text-base">
-                        {count(totals().billableLeads)}
+                        {count(leadsAfterReplaced(totals()))}
                       </td>
                     </Show>
                     <Show when={showRaw()}>
@@ -1697,10 +1702,11 @@ export default function DailyReports() {
             }
           >
             <p class="mt-3 text-xs text-gray-600 dark:text-gray-300 leading-relaxed">
-              Ad spend is billed in full. Replaced leads come back as{" "}
-              <b class="font-semibold">Replaced Credit Notes</b>, which pay your
-              next charges. <b class="font-semibold">Net cost</b> is what the
-              period cost you after that credit.
+              <b class="font-semibold">Net leads</b> = leads generated minus
+              replaced. <b class="font-semibold">Net CPL</b> = net cost ÷ net
+              leads. Replaced leads are credited as money (
+              <b class="font-semibold">Replaced credit</b>), billing is
+              unchanged.
             </p>
           </Show>
         </Show>
@@ -2069,7 +2075,7 @@ export default function DailyReports() {
                           {credit(row.replacedLeads)}
                         </td>
                         <td class="px-4 py-3 text-center font-bold text-[#1a1a1a] text-md border-r border-[rgba(123,28,28,0.1)]">
-                          {count(row.billableLeads)}
+                          {count(leadsAfterReplaced(row))}
                         </td>
                       </Show>
                       <Show when={showRaw()}>
@@ -2154,7 +2160,7 @@ export default function DailyReports() {
                       {credit(totals().replacedLeads)}
                     </td>
                     <td class="px-4 py-3 text-center text-white font-bold text-sm border-r border-white/10">
-                      {count(totals().billableLeads)}
+                      {count(leadsAfterReplaced(totals()))}
                     </td>
                   </Show>
                   <Show when={showRaw()}>
@@ -2222,10 +2228,11 @@ export default function DailyReports() {
           <Show when={showNet()}>
             <div class="bg-white px-8 pt-4 pb-1">
               <p class="text-[#555] text-[11.5px] leading-relaxed">
-                Ad spend is billed in full. Replaced leads come back as{" "}
-                <b class="font-semibold">Replaced Credit Notes</b>, which pay
-                your next charges. <b class="font-semibold">Net cost</b> is what
-                the period cost you after that credit.
+                <b class="font-semibold">Net leads</b> = leads generated minus
+                replaced. <b class="font-semibold">Net CPL</b> = net cost ÷ net
+                leads. Replaced leads are credited as money (
+                <b class="font-semibold">Replaced credit</b>), billing is
+                unchanged.
               </p>
             </div>
           </Show>
@@ -2447,7 +2454,7 @@ export default function DailyReports() {
                           {credit(row.replacedLeads)}
                         </td>
                         <td style="padding:10px 14px;text-align:center;font-size:14px;font-weight:700;color:#1a1a1a;border-right:1px solid rgba(123,28,28,0.1);">
-                          {count(row.billableLeads)}
+                          {count(leadsAfterReplaced(row))}
                         </td>
                       </Show>
                       <Show when={showRaw()}>
@@ -2528,7 +2535,7 @@ export default function DailyReports() {
                         {credit(totals().replacedLeads)}
                       </td>
                       <td style="padding:11px 14px;text-align:center;color:#fff;font-size:14px;font-weight:700;border-right:1px solid rgba(255,255,255,0.12);">
-                        {count(totals().billableLeads)}
+                        {count(leadsAfterReplaced(totals()))}
                       </td>
                     </Show>
                     <Show when={showRaw()}>
@@ -2593,9 +2600,9 @@ export default function DailyReports() {
 
           <Show when={showNet()}>
             <p style="margin:14px 36px 0;color:#555;font-size:12px;font-family:Arial;line-height:1.6;">
-              Ad spend is billed in full. Replaced leads come back as{" "}
-              <b>Replaced Credit Notes</b>, which pay your next charges.{" "}
-              <b>Net cost</b> is what the period cost you after that credit.
+              <b>Net leads</b> = leads generated minus replaced.{" "}
+              <b>Net CPL</b> = net cost ÷ net leads. Replaced leads are credited
+              as money (<b>Replaced credit</b>), billing is unchanged.
             </p>
           </Show>
 

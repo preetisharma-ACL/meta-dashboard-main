@@ -316,8 +316,11 @@ export default function CMDailyReport() {
   const hasNetFields = () =>
     ledger().rows.some((r) => r.wire && "replaced_credit" in r.wire);
   const showNet = () => clientType() === "hybrid" && hasNetFields();
-  // Same field (billable_leads), named for what the client reads it as.
+  // Hybrid "Net leads" is net_leads (generated − every replacement), not
+  // billable_leads — which stays = generated for hybrid, the replacements being
+  // credited as money. Falls back to billable_leads on an older backend.
   const billableColLabel = () => (showNet() ? "Net leads" : "Billable");
+  const leadsAfterReplaced = (r) => (showNet() ? r.netLeads : r.billableLeads);
   // "Total Leads" is this page's name for total_leads; /daily-reports calls it
   // "Leads Generated" once the raw Meta/Fed split is off, because then there is
   // no composition to total — just the figure the Replaced column deducts from.
@@ -637,7 +640,7 @@ export default function CMDailyReport() {
     const base = [];
     if (showRaw()) base.push(exp(r.metaLeads), exp(r.fedLeads));
     base.push(exp(r.leads));
-    if (showReplaced()) base.push(exp(r.replacedLeads), exp(r.billableLeads));
+    if (showReplaced()) base.push(exp(r.replacedLeads), exp(leadsAfterReplaced(r)));
     if (showRaw()) base.push(exp(r.rawCpl));
     base.push(exp(r.cpl));
     if (showNet()) base.push(exp(r.netCpl));
@@ -1295,7 +1298,7 @@ export default function CMDailyReport() {
                           {credit(row.replacedLeads)}
                         </td>
                         <td class="p-3 font-bold text-gray-900 dark:text-white">
-                          {count(row.billableLeads)}
+                          {count(leadsAfterReplaced(row))}
                         </td>
                       </Show>
                       <Show when={showRaw()}>
@@ -1385,7 +1388,7 @@ export default function CMDailyReport() {
                       {credit(totals().replacedLeads)}
                     </td>
                     <td class="p-3 text-gray-900 dark:text-white font-bold text-base">
-                      {count(totals().billableLeads)}
+                      {count(leadsAfterReplaced(totals()))}
                     </td>
                   </Show>
                   <Show when={showRaw()}>
@@ -1472,10 +1475,11 @@ export default function CMDailyReport() {
             client should be reading off the same page they are. */}
         <Show when={showNet() && reportRows().length > 0}>
           <p class="mt-3 text-xs text-gray-600 dark:text-gray-300 leading-relaxed">
-            Ad spend is billed in full. Replaced leads come back as{" "}
-            <b class="font-semibold">Replaced Credit Notes</b>, which pay the
-            client's next charges. <b class="font-semibold">Net cost</b> is what
-            the period cost them after that credit.
+            <b class="font-semibold">Net leads</b> = leads generated minus
+            replaced. <b class="font-semibold">Net CPL</b> = net cost ÷ net
+            leads. Replaced leads are credited as money (
+            <b class="font-semibold">Replaced credit</b>), billing is
+            unchanged.
           </p>
         </Show>
 
@@ -1832,7 +1836,7 @@ export default function CMDailyReport() {
                             {credit(row.replacedLeads)}
                           </td>
                           <td class="px-4 py-3 text-center font-bold text-[#1a1a1a] text-md border-r border-[rgba(123,28,28,0.1)]">
-                            {count(row.billableLeads)}
+                            {count(leadsAfterReplaced(row))}
                           </td>
                         </Show>
                         <Show when={showRaw()}>
@@ -1921,7 +1925,7 @@ export default function CMDailyReport() {
                         {credit(totals().replacedLeads)}
                       </td>
                       <td class="px-4 py-3 text-center text-white font-bold text-sm border-r border-white/10">
-                        {count(totals().billableLeads)}
+                        {count(leadsAfterReplaced(totals()))}
                       </td>
                     </Show>
                     <Show when={showRaw()}>
@@ -2192,7 +2196,7 @@ export default function CMDailyReport() {
                             {credit(row.replacedLeads)}
                           </td>
                           <td style="padding:10px 14px;text-align:center;font-size:14px;font-weight:700;color:#1a1a1a;border-right:1px solid rgba(123,28,28,0.1);">
-                            {count(row.billableLeads)}
+                            {count(leadsAfterReplaced(row))}
                           </td>
                         </Show>
                         <Show when={showRaw()}>
@@ -2278,7 +2282,7 @@ export default function CMDailyReport() {
                           {credit(totals().replacedLeads)}
                         </td>
                         <td style="padding:11px 14px;text-align:center;color:#fff;font-size:14px;font-weight:700;border-right:1px solid rgba(255,255,255,0.12);">
-                          {count(totals().billableLeads)}
+                          {count(leadsAfterReplaced(totals()))}
                         </td>
                       </Show>
                       <Show when={showRaw()}>

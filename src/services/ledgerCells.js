@@ -160,6 +160,15 @@ export const makeLedgerCells = ({
     fedLeads: readKey(w, "fed_leads"),
     replacedLeads: readKey(w, "replaced_leads"),
     billableLeads: readKey(w, "billable_leads"),
+    // The hybrid "Net leads" column: generated − every replacement. NOT the
+    // billed count — for a hybrid client billable_leads stays = generated,
+    // because replacements are credited as money. Older backends don't send
+    // the key at all; only then does it fall back to billable_leads (the key
+    // test, not a null test, so a sent null still prints "—").
+    netLeads:
+      w && typeof w === "object" && "net_leads" in w
+        ? readKey(w, "net_leads")
+        : readKey(w, "billable_leads"),
     // meta_leads and premium_leads are computed on different ownership models
     // in the backend and do NOT reconcile today (318 beside 120 on the same
     // row). That is a server-side bug being fixed there. Both are printed as
