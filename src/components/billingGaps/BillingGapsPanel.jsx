@@ -1,9 +1,18 @@
-import { createSignal, onMount, For, Show } from "solid-js";
+import { createSignal, createMemo, onMount, For, Show } from "solid-js";
 import { fetchCoordinationHome } from "../../services/coordinationHome";
 import { inr, count, DASH } from "../../services/commandRules";
 import { istDate } from "../../services/deadClients";
 import { timeAgo } from "../../services/drive";
 import { loadErrorMessage } from "../../utils/apiErrors";
+import Avatar from "../common/Avatar";
+import SortBtn from "../common/SortBtn";
+import {
+  sortRows,
+  nextSort,
+  numOrNull,
+  strOrNull,
+  dateOrNull,
+} from "../../utils/tableSort";
 
 // ─── "Spend with no rate config" (admin, on Project Display Config) ───────────
 // Rows come from GET /clients/coordination/home/ → data.billing_gaps. That
@@ -14,7 +23,8 @@ import { loadErrorMessage } from "../../utils/apiErrors";
 // Row: { client_id, nomen_id, client_nomen, client_type, project_id,
 //        project_name, kind: "no_config"|"not_covered", has_open_config,
 //        uncovered_days, uncovered_spend, first_uncovered, last_uncovered }
-// Server order is kept (biggest uncovered spend first). Money is a 2-dp string.
+// Server order (biggest uncovered spend first) is the default; a header click
+// re-sorts the rows in hand, which is every gap. Money is a 2-dp string.
 //
 // The panel never writes. Its row button hands the row to the parent:
 //   onAdd(row)  → open the Add Project Config form prefilled
@@ -28,16 +38,35 @@ const TYPE_CHIP = {
   retainer: "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300",
 };
 const typeLabel = (t) => (t === "cpl" ? "CPL" : t ? `${t[0].toUpperCase()}${t.slice(1)}` : DASH);
-const KIND_LABEL = {
-  no_config: "No config",
-  not_covered: "Config does not cover these days",
+// Short chip labels; the full meaning rides on the chip's title.
+const KIND = {
+  no_config: {
+    label: "No config",
+    title: "No rate config exists for this project",
+    chip: "bg-[#FBEEF0] text-[#AC2334] border-[#AC2334]/25 dark:bg-red-900/25 dark:text-red-300",
+  },
+  not_covered: {
+    label: "Dates not covered",
+    title: "A rate config exists, but its dates don't cover these days",
+    chip: "bg-[#FBF3E2] text-[#8A6410] border-[#B07A14]/30 dark:bg-yellow-900/25 dark:text-yellow-200",
+  },
+};
+
+const SORT_COLS = {
+  client: { get: (r) => strOrNull(r.client_nomen), first: "asc" },
+  project: { get: (r) => strOrNull(r.project_name), first: "asc" },
+  type: { get: (r) => (r.client_type ? typeLabel(r.client_type) : null), first: "asc" },
+  gap: { get: (r) => strOrNull(KIND[r.kind]?.label ?? r.kind), first: "asc" },
+  days: { get: (r) => numOrNull(r.uncovered_days), first: "desc" },
+  spend: { get: (r) => numOrNull(r.uncovered_spend), first: "desc" },
+  from: { get: (r) => dateOrNull(r.first_uncovered), first: "asc" },
 };
 
 const TH =
-  "p-2.5 text-left text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 whitespace-nowrap bg-gray-50 dark:bg-gray-800 sticky top-0 z-10";
+  "px-3 py-2.5 text-left text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 whitespace-nowrap bg-gray-50 dark:bg-gray-800 sticky top-0 z-10";
 const THR = TH.replace("text-left", "text-right");
-const TD = "p-2.5 align-top";
-const NUM = "p-2.5 align-top text-right tabular-nums whitespace-nowrap";
+const TD = "px-3 py-2.5 align-middle";
+const NUM = "px-3 py-2.5 align-middle text-right tabular-nums whitespace-nowrap";
 
 // A row whose config exists but doesn't cover the days is fixed by editing
 // that config's dates, not by adding a second one.
@@ -74,6 +103,10 @@ export default function BillingGapsPanel(props) {
     }
   };
   onMount(() => load(false));
+
+  const [sort, setSort] = createSignal(null);
+  const onSort = (key) => setSort((cur) => nextSort(cur, key, SORT_COLS));
+  const sorted = createMemo(() => sortRows(rows(), sort(), SORT_COLS));
   props.registerRefresh?.(() => load(true));
 
   return (
@@ -142,60 +175,95 @@ export default function BillingGapsPanel(props) {
             <table class="min-w-full text-sm">
               <thead>
                 <tr>
-                  <th class={TH}>Client</th>
-                  <th class={TH}>Project</th>
-                  <th class={TH}>Type</th>
-                  <th class={TH}>Gap</th>
-                  <th class={THR}>Uncovered days</th>
-                  <th class={THR}>Uncovered spend</th>
-                  <th class={TH}>From – to</th>
-                  <th class={TH}></th>
+                  <th class={TH}><SortBtn col="client" label="Client" sort={sort()} onSort={onSort} /></th>
+                  <th class={TH}><SortBtn col="project" label="Project" sort={sort()} onSort={onSort} /></th>
+                  <th class={TH}><SortBtn col="type" label="Type" sort={sort()} onSort={onSort} /></th>
+                  <th class={TH}><SortBtn col="gap" label="Gap" sort={sort()} onSort={onSort} /></th>
+                  <th class={THR}><SortBtn col="days" label="Uncovered days" sort={sort()} onSort={onSort} /></th>
+                  <th class={THR}><SortBtn col="spend" label="Uncovered spend" sort={sort()} onSort={onSort} /></th>
+                  <th class={TH}><SortBtn col="from" label="From – to" sort={sort()} onSort={onSort} /></th>
+                  {/* Pinned right so the action never scrolls out of reach. */}
+                  <th class={`${TH} right-0 z-20 text-right shadow-[-8px_0_10px_-8px_rgba(16,29,49,0.18)]`}>
+                    Action
+                  </th>
                 </tr>
               </thead>
               <tbody>
-                <For each={rows()}>
-                  {(r) => (
-                    <tr class="border-t border-gray-100 dark:border-gray-800">
-                      <td class={`${TD} font-medium text-[#14233A] dark:text-gray-100`}>{r.client_nomen || DASH}</td>
-                      <td class={`${TD} text-gray-700 dark:text-gray-300`}>{r.project_name || DASH}</td>
-                      <td class={TD}>
-                        <Show when={r.client_type} fallback={DASH}>
-                          <span class={`inline-flex px-2 py-[2px] rounded-full text-[11px] font-semibold ${TYPE_CHIP[r.client_type] ?? "bg-gray-100 text-gray-600"}`}>
-                            {typeLabel(r.client_type)}
+                <For each={sorted()}>
+                  {(r, i) => {
+                    const kind = () => KIND[r.kind];
+                    // Opaque, so scrolled cells don't show through the pinned cell.
+                    const stripe = () =>
+                      i() % 2 ? "bg-[#FAFBFD] dark:bg-[#151C28]" : "bg-white dark:bg-gray-900";
+                    return (
+                      <tr class={`border-t border-gray-100 dark:border-gray-800 ${stripe()}`}>
+                        <td class={TD}>
+                          <div class="flex items-center gap-2.5 min-w-0">
+                            <Avatar name={r.client_nomen} size="w-8 h-8" textSize="text-[10px]" />
+                            <span
+                              class="max-w-[260px] truncate font-medium text-[#14233A] dark:text-gray-100"
+                              title={r.client_nomen || undefined}
+                            >
+                              {r.client_nomen || DASH}
+                            </span>
+                          </div>
+                        </td>
+                        <td class={`${TD} text-gray-700 dark:text-gray-300`}>
+                          <span class="block max-w-[220px] truncate" title={r.project_name || undefined}>
+                            {r.project_name || DASH}
                           </span>
-                        </Show>
-                      </td>
-                      <td class={`${TD} text-gray-700 dark:text-gray-300`}>{KIND_LABEL[r.kind] ?? r.kind}</td>
-                      <td class={NUM}>{count(r.uncovered_days)}</td>
-                      <td class={NUM}>{inr(r.uncovered_spend)}</td>
-                      <td class={`${TD} whitespace-nowrap text-gray-600 dark:text-gray-400`}>
-                        {istDate(r.first_uncovered) ?? DASH} – {istDate(r.last_uncovered) ?? DASH}
-                      </td>
-                      <td class={`${TD} text-right`}>
-                        <Show
-                          when={fixesExisting(r)}
-                          fallback={
+                        </td>
+                        <td class={TD}>
+                          <Show when={r.client_type} fallback={DASH}>
+                            <span class={`inline-flex px-2.5 py-[3px] rounded-full text-[10px] font-bold uppercase tracking-[0.08em] whitespace-nowrap ${TYPE_CHIP[r.client_type] ?? "bg-gray-100 text-gray-600"}`}>
+                              {typeLabel(r.client_type)}
+                            </span>
+                          </Show>
+                        </td>
+                        <td class={TD}>
+                          <Show
+                            when={kind()}
+                            fallback={<span class="text-gray-600 dark:text-gray-400">{r.kind || DASH}</span>}
+                          >
+                            <span
+                              class={`inline-flex items-center px-2 py-[3px] rounded-md border text-[11px] font-semibold whitespace-nowrap ${kind().chip}`}
+                              title={kind().title}
+                            >
+                              {kind().label}
+                            </span>
+                          </Show>
+                        </td>
+                        <td class={`${NUM} text-gray-800 dark:text-gray-100`}>{count(r.uncovered_days)}</td>
+                        <td class={`${NUM} font-semibold text-[#14233A] dark:text-white`}>{inr(r.uncovered_spend)}</td>
+                        <td class={`${TD} whitespace-nowrap text-gray-600 dark:text-gray-400`}>
+                          {istDate(r.first_uncovered) ?? DASH} – {istDate(r.last_uncovered) ?? DASH}
+                        </td>
+                        <td class={`${TD} sticky right-0 z-[1] text-right shadow-[-8px_0_10px_-8px_rgba(16,29,49,0.18)] ${stripe()}`}>
+                          <Show
+                            when={fixesExisting(r)}
+                            fallback={
+                              <button
+                                type="button"
+                                onClick={() => props.onAdd?.(r)}
+                                class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-900 text-white hover:bg-blue-800 whitespace-nowrap"
+                              >
+                                Add config
+                              </button>
+                            }
+                          >
                             <button
                               type="button"
-                              onClick={() => props.onAdd?.(r)}
-                              class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-900 text-white hover:bg-blue-800 whitespace-nowrap"
+                              onClick={() => props.onFix?.(r)}
+                              title="A config exists for this project but its dates don't cover these days"
+                              class="px-2.5 py-1 rounded-lg text-xs font-semibold ring-1 ring-gray-300 dark:ring-gray-600 text-[#14233A] dark:text-gray-100 bg-white dark:bg-gray-800 hover:bg-gray-50 whitespace-nowrap"
                             >
-                              Add config
+                              Fix dates
                             </button>
-                          }
-                        >
-                          <button
-                            type="button"
-                            onClick={() => props.onFix?.(r)}
-                            title="A config exists for this project but its dates don't cover these days"
-                            class="px-2.5 py-1 rounded-lg text-xs font-semibold ring-1 ring-gray-300 dark:ring-gray-600 text-[#14233A] dark:text-gray-100 bg-white dark:bg-gray-800 hover:bg-gray-50 whitespace-nowrap"
-                          >
-                            Fix dates
-                          </button>
-                        </Show>
-                      </td>
-                    </tr>
-                  )}
+                          </Show>
+                        </td>
+                      </tr>
+                    );
+                  }}
                 </For>
               </tbody>
             </table>
