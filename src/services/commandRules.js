@@ -27,9 +27,9 @@ export const CLIENT_TYPES = [
   { key: "retainer", label: "Retainer" },
 ];
 
-// The columns the server can sort on, keyed by our column id. A header that
-// isn't in here must not offer a sort control: a client-side sort would reorder
-// one page while reading as an ordering of the whole set.
+// The columns the server can sort on, keyed by our column id. Every other
+// column sorts in the browser via LOCAL_SORTABLE below, which only orders the
+// page in hand — the board says so whenever that page isn't the whole set.
 export const SORTABLE = {
   client: "client",
   daily_budget: "budget",
@@ -38,6 +38,74 @@ export const SORTABLE = {
   raw_spend: "spend",
   premium_spend: "premium_spend",
   leads: "leads",
+};
+
+// The columns the server CAN'T order by. These sort the rows in hand, in the
+// browser — at the default 200 per page that is every client, and when it isn't
+// the page says "this page only" (see CommandBoard). Each getter returns a
+// string, a number, or null for "nothing recorded"; nulls always sink to the
+// bottom in either direction, so a sort never opens on a screen of blanks.
+const firstAccount = (r, picked) => {
+  const list = r?.ad_account_list ?? [];
+  return (
+    (picked && list.find((a) => String(a?.account_id ?? a?.id ?? "") === picked)) ||
+    list[0] ||
+    null
+  );
+};
+const text = (v) => (isUnrecorded(v) ? null : String(v).trim());
+const listText = (v) => {
+  const s = asList(v).join(", ");
+  return s ? s : null;
+};
+const num = (v) => (v == null || v === "" || Number.isNaN(Number(v)) ? null : Number(v));
+
+export const LOCAL_SORTABLE = {
+  client_type: (r) => text(r.client_type),
+  sales_person: (r) => text(r.sales_person),
+  // Campaign managers first, team lead as the tiebreak — what the cell shows.
+  team: (r) => {
+    const m = listText(r.campaign_managers);
+    const l = listText(r.team_leads);
+    return m || l ? `${m ?? "￿"}|${l ?? ""}` : null;
+  },
+  projects: (r) => num(r.project_count),
+  // The account the cell names: the filtered one when the filter is on.
+  ad_account: (r, ctx) => {
+    const a = firstAccount(r, ctx?.picked);
+    return a ? text(a.name) ?? text(a.account_id) : null;
+  },
+  // Live campaigns, then ad accounts — the cell reads "campaigns / accounts".
+  live: (r) => {
+    const c = num(r.active_campaigns);
+    const a = num(r.ad_accounts);
+    return c == null && a == null ? null : (c ?? 0) * 1e6 + (a ?? 0);
+  },
+  lead_destination: (r) => text(r.lead_destination),
+};
+
+// Stable sort of `rows` by a LOCAL_SORTABLE column. Never mutates the input.
+export const sortRowsLocally = (rows, col, dir, ctx) => {
+  const get = LOCAL_SORTABLE[col];
+  if (!get) return rows;
+  const sign = dir === "asc" ? 1 : -1;
+  return rows
+    .map((r, i) => ({ r, i, v: get(r, ctx) }))
+    .sort((x, y) => {
+      if (x.v == null || y.v == null) {
+        if (x.v == null && y.v == null) return x.i - y.i;
+        return x.v == null ? 1 : -1;
+      }
+      const c =
+        typeof x.v === "number" && typeof y.v === "number"
+          ? x.v - y.v
+          : String(x.v).localeCompare(String(y.v), undefined, {
+              sensitivity: "base",
+              numeric: true,
+            });
+      return c !== 0 ? c * sign : x.i - y.i;
+    })
+    .map((x) => x.r);
 };
 
 // A cache key for one date range. A named preset keys on its name alone —

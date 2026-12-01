@@ -23,6 +23,8 @@ import {
   DEFAULT_PRESET,
   CLIENT_TYPES,
   SORTABLE,
+  LOCAL_SORTABLE,
+  sortRowsLocally,
   PREMIUM,
   premiumSpendState,
   isConfigGap,
@@ -295,15 +297,31 @@ export default function CommandBoard() {
     setType((cur) => (cur === key ? null : key));
   };
 
-  // ── Sorting (server-side) ──────────────────────────────────────────────────
-  // Only the seven columns the endpoint can order by get a control. The rest are
-  // plain headers: a click that reordered the 100 rows in hand would look like
-  // an ordering of all 186.
+  // ── Sorting ────────────────────────────────────────────────────────────────
+  // Seven columns the endpoint can order by (server-side, resets to page 1).
+  // The other seven sort the rows in hand (LOCAL_SORTABLE) — the whole set at
+  // the default 200 per page; when it isn't, a banner says "this page only" so
+  // the order never reads as one over all clients.
+  const [localSort, setLocalSort] = createSignal(null); // { col, dir } | null
+
   const toggleSort = (col) => {
+    if (LOCAL_SORTABLE[col]) {
+      const cur = localSort();
+      if (cur?.col === col) {
+        setLocalSort({ col, dir: cur.dir === "asc" ? "desc" : "asc" });
+      } else {
+        // Text reads A→Z first; counts read biggest first.
+        const numeric = col === "projects" || col === "live";
+        setLocalSort({ col, dir: numeric ? "desc" : "asc" });
+      }
+      return;
+    }
     const key = SORTABLE[col];
     if (!key) return;
     setPage(1);
-    if (sort() === key) {
+    const wasLocal = !!localSort();
+    setLocalSort(null);
+    if (sort() === key && !wasLocal) {
       setDir((d) => (d === "asc" ? "desc" : "asc"));
       return;
     }
@@ -312,9 +330,18 @@ export default function CommandBoard() {
   };
 
   const sortIcon = (col) => {
+    const ls = localSort();
+    if (ls) {
+      if (ls.col !== col) return "⇅";
+      return ls.dir === "asc" ? "↑" : "↓";
+    }
     const key = SORTABLE[col];
-    if (sort() !== key) return "⇅";
+    if (!key || sort() !== key) return "⇅";
     return dir() === "asc" ? "↑" : "↓";
+  };
+  const sortActive = (col) => {
+    const ls = localSort();
+    return ls ? ls.col === col : !!SORTABLE[col] && sort() === SORTABLE[col];
   };
 
   // ── The config gap ─────────────────────────────────────────────────────────
@@ -367,8 +394,11 @@ export default function CommandBoard() {
   const visible = createMemo(() => {
     const base = gapOnly() ? gapRows() : rows();
     const k = adAccount();
-    if (!k) return base;
-    return base.filter((r) => (r.ad_account_list ?? []).some((a) => acctKey(a) === k));
+    const narrowed = k
+      ? base.filter((r) => (r.ad_account_list ?? []).some((a) => acctKey(a) === k))
+      : base;
+    const ls = localSort();
+    return ls ? sortRowsLocally(narrowed, ls.col, ls.dir, { picked: k }) : narrowed;
   });
 
   // ── Dormancy ───────────────────────────────────────────────────────────────
@@ -835,6 +865,13 @@ export default function CommandBoard() {
         </div>
       </Show>
 
+      <Show when={localSort() && !wholeSetInView() && rows().length > 0}>
+        <div class="mb-4 px-4 py-2.5 rounded-lg bg-[#ECF2FA] dark:bg-blue-900/20 border border-[#3E6FB0]/30 text-[13px] text-[#14233A] dark:text-blue-100">
+          This column sorts the clients on this page only — the server can't
+          order the full list by it. Set the page size to 200 to sort everyone.
+        </div>
+      </Show>
+
       {/* ══ Table ══ */}
       <div class="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 overflow-auto max-h-[calc(100vh-16rem)]">
         <table class="min-w-full text-sm">
@@ -877,32 +914,63 @@ export default function CommandBoard() {
                 label="Client"
                 col="client"
                 sortIcon={sortIcon}
+                active={sortActive}
                 onSort={toggleSort}
               />
-              <th class={TH}>Type</th>
-              <th class={TH}>Sales person</th>
-              <th class={TH}>Team</th>
-              <th class={TH}>Projects</th>
+              <SortableTh
+                label="Type"
+                col="client_type"
+                sortIcon={sortIcon}
+                active={sortActive}
+                onSort={toggleSort}
+              />
+              <SortableTh
+                label="Sales person"
+                col="sales_person"
+                sortIcon={sortIcon}
+                active={sortActive}
+                onSort={toggleSort}
+              />
+              <SortableTh
+                label="Team"
+                col="team"
+                sortIcon={sortIcon}
+                active={sortActive}
+                onSort={toggleSort}
+              />
+              <SortableTh
+                label="Projects"
+                col="projects"
+                sortIcon={sortIcon}
+                active={sortActive}
+                onSort={toggleSort}
+              />
               {/* Ad account — like Live, current state rather than anything the
                   date filter governs, which is why it sits left of the range
                   block. */}
-              <th
-                class={TH}
+              <SortableTh
+                label="Ad account"
+                col="ad_account"
                 title="The Meta ad account each client runs on, as it stands now — the date filter does not govern this column"
-              >
-                Ad account
-              </th>
-              <th
-                class={`${TH} text-right`}
+                sortIcon={sortIcon}
+                active={sortActive}
+                onSort={toggleSort}
+              />
+              <SortableTh
+                label="Live"
+                col="live"
+                align="right"
                 title="Active campaigns / ad accounts, as they stand now — the date filter does not govern this column"
-              >
-                Live
-              </th>
+                sortIcon={sortIcon}
+                active={sortActive}
+                onSort={toggleSort}
+              />
               <SortableTh
                 label="Daily budget"
                 col="daily_budget"
                 align="right"
                 sortIcon={sortIcon}
+                active={sortActive}
                 onSort={toggleSort}
               />
               <SortableTh
@@ -910,6 +978,7 @@ export default function CommandBoard() {
                 col="leads"
                 align="right"
                 sortIcon={sortIcon}
+                active={sortActive}
                 onSort={toggleSort}
               />
               <SortableTh
@@ -917,6 +986,7 @@ export default function CommandBoard() {
                 col="raw_spend"
                 align="right"
                 sortIcon={sortIcon}
+                active={sortActive}
                 onSort={toggleSort}
               />
               <SortableTh
@@ -924,6 +994,7 @@ export default function CommandBoard() {
                 col="raw_cpl"
                 align="right"
                 sortIcon={sortIcon}
+                active={sortActive}
                 onSort={toggleSort}
               />
               <SortableTh
@@ -931,6 +1002,7 @@ export default function CommandBoard() {
                 col="premium_spend"
                 align="right"
                 sortIcon={sortIcon}
+                active={sortActive}
                 onSort={toggleSort}
               />
               {/* The header has to carry "current month": this figure ignores
@@ -941,9 +1013,16 @@ export default function CommandBoard() {
                 col="balance_inc_gst"
                 align="right"
                 sortIcon={sortIcon}
+                active={sortActive}
                 onSort={toggleSort}
               />
-              <th class={TH}>Lead destination</th>
+              <SortableTh
+                label="Lead destination"
+                col="lead_destination"
+                sortIcon={sortIcon}
+                active={sortActive}
+                onSort={toggleSort}
+              />
             </tr>
           </thead>
 
@@ -1505,16 +1584,20 @@ export default function CommandBoard() {
 }
 
 // ── Sortable header ───────────────────────────────────────────────────────────
-// Only rendered for the columns the ENDPOINT can order by; everything else stays
-// a plain <th>, because a click that reordered the rows in hand would read as an
-// ordering of the whole set.
+// Server-sorted (SORTABLE) and in-hand-sorted (LOCAL_SORTABLE) columns share one
+// look; toggleSort decides which kind of sort a click means.
 function SortableTh(props) {
   return (
-    <th class={`${TH} ${props.align === "right" ? "text-right" : ""}`}>
+    <th
+      class={`${TH} ${props.align === "right" ? "text-right" : ""}`}
+      title={props.title}
+    >
       <button
         type="button"
         onClick={() => props.onSort(props.col)}
-        class="inline-flex items-center gap-1 uppercase tracking-wider hover:text-[#AC2334] dark:hover:text-[#E4566A] transition-colors"
+        class={`inline-flex items-center gap-1 uppercase tracking-wider hover:text-[#AC2334] dark:hover:text-[#E4566A] transition-colors ${
+          props.active?.(props.col) ? "text-[#AC2334] dark:text-[#E4566A]" : ""
+        }`}
       >
         {props.label}
         <span class="text-gray-400">{props.sortIcon(props.col)}</span>
