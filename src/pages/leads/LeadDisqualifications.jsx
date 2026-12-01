@@ -13,6 +13,14 @@ import RecordDisqualificationModal from "../../components/leads/RecordDisqualifi
 import Avatar from "../../components/common/Avatar";
 import RowsPerPageSelect from "../../components/common/RowsPerPageSelect";
 import SuccessToast, { showToast } from "../../components/common/SuccessToast";
+import SortBtn from "../../components/common/SortBtn";
+import {
+  sortRows,
+  nextSort,
+  numOrNull,
+  strOrNull,
+  dateOrNull,
+} from "../../utils/tableSort";
 
 // ─── Lead Disqualifications ───────────────────────────────────────────────────
 // The record + audit surface for lead-disqualification batches — the CPL-only
@@ -83,6 +91,19 @@ const normalise = (r = {}) => ({
   revokeReason: first(r, ["revoke_reason", "revoked_reason"]),
   raw: r,
 });
+
+// Column sorts (client-side, over the page in hand — the list endpoint takes no
+// ordering param). Off = the server's order.
+const SORT_COLS = {
+  batch: { get: (r) => numOrNull(r.id), first: "desc" },
+  client: { get: (r) => strOrNull(r.clientName), first: "asc" },
+  project: { get: (r) => strOrNull(r.projectName), first: "asc" },
+  count: { get: (r) => numOrNull(r.disqualifiedCount), first: "desc" },
+  date: { get: (r) => dateOrNull(r.receivedDate ?? r.createdAt), first: "desc" },
+  recorded_by: { get: (r) => strOrNull(r.recordedBy), first: "asc" },
+  notes: { get: (r) => strOrNull(r.notes), first: "asc" },
+  status: { get: (r) => (r.isRevoked ? "Revoked" : "Active"), first: "asc" },
+};
 
 export default function LeadDisqualifications() {
   const [rows, setRows] = createSignal([]);
@@ -162,6 +183,10 @@ export default function LeadDisqualifications() {
     if (statusFilter() === "revoked") data = data.filter((r) => r.isRevoked);
     return data;
   });
+
+  const [sort, setSort] = createSignal(null);
+  const onSort = (key) => setSort((cur) => nextSort(cur, key, SORT_COLS));
+  const sorted = createMemo(() => sortRows(filtered(), sort(), SORT_COLS));
 
   // Roll-up across the rows currently in view. No money column here — a
   // disqualification has no cost, so the panel counts batches and leads only.
@@ -397,14 +422,14 @@ export default function LeadDisqualifications() {
                 {/* The batch id keeps its own column: it's the handle the revoke
                     dialog and the audit log refer to ("Batch #9"), so it can't
                     just be replaced by a row position. */}
-                <th class={TH}>Batch</th>
-                <th class={TH}>Client</th>
-                <th class={TH}>Project</th>
-                <th class={`${TH} text-right`}>Disqualified</th>
-                <th class={TH}>Date</th>
-                <th class={TH}>Recorded by</th>
-                <th class={TH}>Notes</th>
-                <th class={TH}>Status</th>
+                <th class={TH}><SortBtn col="batch" label="Batch" sort={sort()} onSort={onSort} /></th>
+                <th class={TH}><SortBtn col="client" label="Client" sort={sort()} onSort={onSort} /></th>
+                <th class={TH}><SortBtn col="project" label="Project" sort={sort()} onSort={onSort} /></th>
+                <th class={`${TH} text-right`}><SortBtn col="count" label="Disqualified" sort={sort()} onSort={onSort} /></th>
+                <th class={TH}><SortBtn col="date" label="Date" sort={sort()} onSort={onSort} /></th>
+                <th class={TH}><SortBtn col="recorded_by" label="Recorded by" sort={sort()} onSort={onSort} /></th>
+                <th class={TH}><SortBtn col="notes" label="Notes" sort={sort()} onSort={onSort} /></th>
+                <th class={TH}><SortBtn col="status" label="Status" sort={sort()} onSort={onSort} /></th>
                 <Show when={canRevokeReplacement()}>
                   <th
                     class={`${TH} text-right sticky right-0 z-10 bg-[#F8FAFC] dark:bg-[#171F2D] shadow-[-8px_0_10px_-8px_rgba(16,29,49,0.18)]`}
@@ -445,7 +470,7 @@ export default function LeadDisqualifications() {
                       </tr>
                     }
                   >
-                    <For each={filtered()}>
+                    <For each={sorted()}>
                       {(r, i) => (
                         <tr
                           class={`border-b border-[#E2E8F1] dark:border-gray-700 last:border-0 ${
@@ -575,6 +600,9 @@ export default function LeadDisqualifications() {
               {total().toLocaleString("en-IN")} batch
               {total() === 1 ? "" : "es"}
             </span>
+            <Show when={sort() && totalPages() > 1}>
+              <span class="text-xs text-[#8593A8]">· sorted within this page</span>
+            </Show>
           </div>
           <div class="flex items-center gap-2">
             <button

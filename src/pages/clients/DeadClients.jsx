@@ -23,6 +23,14 @@ import Avatar from "../../components/common/Avatar";
 import { loadErrorMessage } from "../../utils/apiErrors";
 import { openClientPage } from "../../utils/openClientPage";
 import { scopeKey } from "../../stores/cmScope";
+import SortBtn from "../../components/common/SortBtn";
+import {
+  sortRows,
+  nextSort,
+  numOrNull,
+  strOrNull,
+  dateOrNull,
+} from "../../utils/tableSort";
 
 // ─── Dead clients ─────────────────────────────────────────────────────────────
 // GET /clients/dead/ — dead clients: status Dead with no live campaign, or
@@ -58,6 +66,26 @@ const who = (x) =>
   typeof x === "string"
     ? x
     : (x?.name ?? x?.full_name ?? x?.username ?? x?.email ?? "");
+
+// Column sorts — client-side; /clients/dead/ returns the whole list in one
+// response, so this orders every row. Off = the server's order.
+const SORT_COLS = {
+  client: { get: (r) => strOrNull(r.client || r.email), first: "asc" },
+  type: { get: (r) => (r.client_type ? typeLabel(r.client_type) : null), first: "asc" },
+  status: {
+    get: (r) => (r.engagement_status ? statusLabel(normaliseStatus(r.engagement_status)) : null),
+    first: "asc",
+  },
+  dead_since: { get: (r) => dateOrNull(r.dead_since), first: "desc" },
+  last_delivery: { get: (r) => dateOrNull(r.last_delivery), first: "desc" },
+  lifetime_spend: { get: (r) => numOrNull(r.lifetime_spend), first: "desc" },
+  lifetime_leads: { get: (r) => numOrNull(r.lifetime_leads), first: "desc" },
+  cm: {
+    get: (r) => strOrNull((r.campaign_managers ?? []).map(who).filter(Boolean).join(", ")),
+    first: "asc",
+  },
+  sales_person: { get: (r) => strOrNull(who(r.sales_person)), first: "asc" },
+};
 
 function Missing(props) {
   return (
@@ -131,6 +159,10 @@ export default function DeadClients() {
       ? null
       : (rows().find((r) => String(r.client_id) === String(id)) ?? null);
   });
+
+  const [sort, setSort] = createSignal(null);
+  const onSort = (key) => setSort((cur) => nextSort(cur, key, SORT_COLS));
+  const sorted = createMemo(() => sortRows(rows(), sort(), SORT_COLS));
 
   const firstLoad = () => list.loading && rows().length === 0 && !list.error;
 
@@ -264,15 +296,15 @@ export default function DeadClients() {
         <table class="min-w-full text-sm">
           <thead class="sticky top-0 z-20">
             <tr class="border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800">
-              <th class={TH}>Client</th>
-              <th class={TH}>Type</th>
-              <th class={TH}>Status</th>
-              <th class={TH}>Dead since</th>
-              <th class={TH}>Last delivery</th>
-              <th class={`${TH} text-right`}>Lifetime spend</th>
-              <th class={`${TH} text-right`}>Lifetime leads</th>
-              <th class={TH}>Current CM</th>
-              <th class={TH}>Sales person</th>
+              <th class={TH}><SortBtn col="client" label="Client" sort={sort()} onSort={onSort} /></th>
+              <th class={TH}><SortBtn col="type" label="Type" sort={sort()} onSort={onSort} /></th>
+              <th class={TH}><SortBtn col="status" label="Status" sort={sort()} onSort={onSort} /></th>
+              <th class={TH}><SortBtn col="dead_since" label="Dead since" sort={sort()} onSort={onSort} /></th>
+              <th class={TH}><SortBtn col="last_delivery" label="Last delivery" sort={sort()} onSort={onSort} /></th>
+              <th class={`${TH} text-right`}><SortBtn col="lifetime_spend" label="Lifetime spend" sort={sort()} onSort={onSort} /></th>
+              <th class={`${TH} text-right`}><SortBtn col="lifetime_leads" label="Lifetime leads" sort={sort()} onSort={onSort} /></th>
+              <th class={TH}><SortBtn col="cm" label="Current CM" sort={sort()} onSort={onSort} /></th>
+              <th class={TH}><SortBtn col="sales_person" label="Sales person" sort={sort()} onSort={onSort} /></th>
             </tr>
           </thead>
           <tbody class={list.loading && !firstLoad() ? "opacity-50 transition-opacity" : ""}>
@@ -305,7 +337,7 @@ export default function DeadClients() {
             </Show>
 
             <Show when={!firstLoad()}>
-              <For each={rows()}>
+              <For each={sorted()}>
                 {(r, i) => (
                   <tr
                     onClick={() => setSelectedId(r.client_id)}
