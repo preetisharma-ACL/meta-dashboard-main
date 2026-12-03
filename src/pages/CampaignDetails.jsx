@@ -38,6 +38,14 @@ export default function CampaignDetails() {
 
   // ── Read from global cache ───────────────────────────────────────────────
   const campaign = () => campaignDetailsCache[campaignId]?.data ?? null;
+
+  // Campaign name as shown outside the admin header. A client login's names
+  // arrive as "ClientNomen | Project | N" and the client sees all three parts;
+  // other non-admin roles keep the first two segments, as before.
+  const shownName = () => {
+    const parts = (campaign()?.name ?? "").split("|").map((s) => s.trim());
+    return (isClient() ? parts.filter(Boolean) : parts.slice(0, 2)).join(" | ");
+  };
   const loading = () => campaignDetailsCache[campaignId]?.loading ?? false;
 
   // ── Insights (date-wise breakdown for the chart) ─────────────────────────
@@ -137,12 +145,7 @@ export default function CampaignDetails() {
         <div>
           <h1 class="md:text-2xl text-xl font-semibold text-gray-800 dark:text-white">
             Campaign Details :
-            {isAdmin()
-              ? campaign()?.name
-              : campaign()
-                  ?.name?.split("|")
-                  ?.filter((_, index) => index < 2)
-                  ?.join(" | ")}
+            {isAdmin() ? campaign()?.name : shownName()}
           </h1>
         </div>
 
@@ -406,20 +409,20 @@ export default function CampaignDetails() {
                   <Folder size={16} /> Campaign Name
                 </td>
                 <td class="p-4 md:font-medium text-sm dark:text-white">
-                  {campaign()
-                    ?.name?.split("|")
-                    ?.filter((_, i) => i < 2)
-                    ?.join(" | ")}
+                  {shownName()}
                 </td>
               </tr>
-              <tr class="border-b dark:border-gray-700">
-                <td class="p-4 text-gray-500 dark:text-gray-400 flex items-center gap-2">
-                  <Wallet size={16} /> Ad Account
-                </td>
-                <td class="p-4 md:font-medium text-sm dark:text-white">
-                  {campaign()?.ad_account_name || "—"}
-                </td>
-              </tr>
+              {/* ad_account_name is not sent to client logins. */}
+              <Show when={!isClient()}>
+                <tr class="border-b dark:border-gray-700">
+                  <td class="p-4 text-gray-500 dark:text-gray-400 flex items-center gap-2">
+                    <Wallet size={16} /> Ad Account
+                  </td>
+                  <td class="p-4 md:font-medium text-sm dark:text-white">
+                    {campaign()?.ad_account_name || "—"}
+                  </td>
+                </tr>
+              </Show>
               <tr class="border-b dark:border-gray-700">
                 <td class="p-4 text-gray-500 dark:text-gray-400 flex items-center gap-2">
                   <Target size={16} /> Objective

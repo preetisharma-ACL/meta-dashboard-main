@@ -169,7 +169,7 @@ export default function ProjectDetails() {
 
     // ── Data ───────────────────────────────────────────────────────────────
     const labels = campaigns.map((c) =>
-      (c.campaign_name?.split("|")[0] ?? "").trim().slice(0, 18),
+      shortCampaignLabel(c.campaign_name).slice(0, 18),
     );
     const leads = campaigns.map((c) => c.totalLeads ?? 0);
     const spent = campaigns.map((c) => c.totalSpent ?? 0);
@@ -339,6 +339,26 @@ export default function ProjectDetails() {
   // the short label (project segment only) — they don't own the naming scheme.
   const isInternalView = () =>
     userRole() === "admin" || userRole() === "campaign_manager";
+
+  // A client login's campaign names arrive as "ClientNomen | Project | N"
+  // (N = creation order within that client + project) and the client sees all
+  // three parts. Sales keep the project segment only; admin/CM the raw name.
+  const isClientLogin = () => userRole() === "client";
+  const campaignLabel = (name) => {
+    if (!name) return "No Name";
+    if (isInternalView()) return name;
+    const parts = name.split("|").map((s) => s.trim());
+    const shown = isClientLogin() ? parts.filter(Boolean) : parts.slice(1, 2);
+    return shown.join(" | ") || "No Name";
+  };
+  // Short form for chart x-labels and the "Top campaign" card. For a client
+  // the nomen is the same on every campaign, so drop it ("Project | N");
+  // everyone else keeps the first segment, as before.
+  const shortCampaignLabel = (label) => {
+    const parts = (label ?? "").split("|").map((s) => s.trim());
+    if (isClientLogin() && parts.length > 1) return parts.slice(1).join(" | ");
+    return parts[0] ?? "";
+  };
   const { handleSort, getSortIcon, sortData } = useColumnSort();
   // Rows-per-page selector. Kept as its own signal (the server echoes the
   // applied size back in meta.page_size, which the display reads) and persisted
@@ -579,14 +599,7 @@ export default function ProjectDetails() {
         return {
           number: index + 1,
           id: item.id,
-          campaign_name:
-            isInternalView()
-              ? item.name || "No Name"
-              : item.name
-                  ?.split("|")
-                  .slice(1, 2)
-                  .map((s) => s.trim())
-                  .join(" | ") || "No Name",
+          campaign_name: campaignLabel(item.name),
           start_date: item.start_date || "No Date",
           paused_date: formatDateTime(item.paused_at),
           stop_date: item.stop_date || "No date",
@@ -684,16 +697,12 @@ export default function ProjectDetails() {
             // Admin/CM see the full name (matches the paginated table); clients
             // keep the trimmed label. ad_account added so the all-pages set can
             // power the ad-account filter + dropdown.
+            // Sales get the start date appended to tell same-project rows
+            // apart; a client's name already ends in its own number N.
             campaign_name:
-              isInternalView()
-                ? item.name || "No Name"
-                : item.name
-                  ? `${item.name
-                      .split("|")
-                      .slice(1, 2)
-                      .map((s) => s.trim())
-                      .join(" | ")} | ${item.start_date || "No Date"}`
-                  : "No Name",
+              isInternalView() || isClientLogin() || !item.name
+                ? campaignLabel(item.name)
+                : `${campaignLabel(item.name)} | ${item.start_date || "No Date"}`,
             ad_account: item.ad_account_name || "-",
             start_date: item.start_date || "No Date",
             paused_date: formatDateTime(item.paused_at),
@@ -1937,8 +1946,9 @@ export default function ProjectDetails() {
                 class="mt-1 text-sm font-semibold text-gray-900 dark:text-gray-50 truncate"
                 title={displayedCampaigns()[0]?.campaign_name ?? ""}
               >
-                {displayedCampaigns()[0]?.campaign_name?.split("|")[0]?.trim() ??
-                  "—"}
+                {displayedCampaigns()[0]
+                  ? shortCampaignLabel(displayedCampaigns()[0].campaign_name)
+                  : "—"}
               </p>
             </div>
           </div>
