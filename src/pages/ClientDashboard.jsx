@@ -1917,7 +1917,11 @@ export default function MainDashboard() {
         body: (
           <>
             All <b>{r.s.pausedCampaigns} campaigns</b> are paused.
-            {r.budget > 0 && (
+            {/* Budget is a hybrid-only idea: a CPL client login never sees a
+                budget figure. The backend already strips budget for them
+                (so r.budget reads 0), and this keeps the line off even if a
+                budget value ever comes through again. */}
+            {r.budget > 0 && !(isClientViewer() && iscpl()) && (
               <>
                 {" "}
                 <b>{inr(idle)}</b> of its {inr(r.budget)} budget is sitting
