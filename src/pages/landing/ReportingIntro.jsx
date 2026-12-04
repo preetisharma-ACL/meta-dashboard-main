@@ -725,7 +725,7 @@ export default function ReportingIntro() {
                   <div class="ri-bcard-ui ri-bshot p-4">
                     <img
                       src={`${SHOTS}/campns.webp`}
-                      alt="A single campaign's detail view: leads, impressions, reach, spend and ROAS, with cost per result broken out alongside"
+                      alt="A single campaign's detail view: leads, impressions, reach and spend, with cost per result broken out alongside"
                       width={1400}
                       height={680}
                       loading="lazy"

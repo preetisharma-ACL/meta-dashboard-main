@@ -30,6 +30,11 @@ import CampaignStatusControl from "../components/CampaignStatusControl";
 import CampaignBudgetControl from "../components/CampaignBudgetControl";
 import CampaignOwnershipControl from "../components/campaignOwnership/CampaignOwnershipControl";
 import { DateRangeFilter } from "../components/DateRangeFilter";
+// ROAS is hidden for every role. Meta has no sale value for a real estate lead,
+// so the figure is always empty; it comes back once booking values are imported
+// from the CRM. Flip this to true then.
+const SHOW_ROAS = false;
+
 export default function CampaignDetails() {
   const { userRole, isAdmin, isClient } = useRole();
 
@@ -309,7 +314,7 @@ export default function CampaignDetails() {
       </div>
 
       {/* Campaign Overview */}
-      <div class="grid md:grid-cols-5 gap-6 mb-10">
+      <div class={`grid ${SHOW_ROAS ? "md:grid-cols-5" : "md:grid-cols-4"} gap-6 mb-10`}>
         <div class="bg-red-50 dark:bg-gray-800 px-5 py-9 rounded-xl shadow hover:shadow-lg border border-red-200 dark:border-gray-600">
           <div class="flex items-center justify-between gap-2">
             <div>
@@ -376,6 +381,7 @@ export default function CampaignDetails() {
             </div>
           </div>
         </div>
+        <Show when={SHOW_ROAS}>
         <div class="bg-purple-50 dark:bg-gray-800 px-5 py-9 rounded-xl shadow hover:shadow-lg border border-purple-200 dark:border-gray-600">
           <div class="flex items-center justify-between gap-2">
             <div>
@@ -392,6 +398,7 @@ export default function CampaignDetails() {
             </div>
           </div>
         </div>
+        </Show>
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
@@ -496,7 +503,7 @@ export default function CampaignDetails() {
                   ₹{metrics().spend}
                 </td>
               </tr>
-              <tr class="border-b dark:border-gray-700">
+              <tr class={SHOW_ROAS ? "border-b dark:border-gray-700" : ""}>
                 <td class="p-4 text-gray-500 dark:text-gray-400 flex items-center gap-2">
                   <TrendingDown size={16} class="text-yellow-500" /> Cost Per
                   Result
@@ -505,14 +512,16 @@ export default function CampaignDetails() {
                   {metrics().cpl || "0"}
                 </td>
               </tr>
-              <tr>
-                <td class="p-4 text-gray-500 dark:text-gray-400 flex items-center gap-2">
-                  <TrendingUp size={16} class="text-green-500" /> ROAS
-                </td>
-                <td class="p-4 font-medium dark:text-white">
-                  {campaign()?.roas || "0"}
-                </td>
-              </tr>
+              <Show when={SHOW_ROAS}>
+                <tr>
+                  <td class="p-4 text-gray-500 dark:text-gray-400 flex items-center gap-2">
+                    <TrendingUp size={16} class="text-green-500" /> ROAS
+                  </td>
+                  <td class="p-4 font-medium dark:text-white">
+                    {campaign()?.roas || "0"}
+                  </td>
+                </tr>
+              </Show>
             </tbody>
           </table>
         </div>
