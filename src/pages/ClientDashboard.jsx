@@ -66,7 +66,12 @@ import {
   dashboardFilter,
   setDashboardFilter,
 } from "../cacheStore/appStore";
-import useRole, { clientRole } from "./../hooks/useRole";
+import useRole, {
+  shownClientRole,
+  seesClientView,
+  setViewedClientType,
+  salesViewedClientType,
+} from "./../hooks/useRole";
 import LeadBreakdown from "../components/leads/LeadBreakdown";
 import RecordReplacementModal from "../components/leads/RecordReplacementModal";
 import RecordDisqualificationModal from "../components/leads/RecordDisqualificationModal";
@@ -182,8 +187,9 @@ const ensureClientContextFromRoute = async (routeSlug) => {
   // intersects with the manager's onboarded book, so this can never widen. ──
   if (role === "sales") {
     const stored = localStorage.getItem("selectedClientNomen");
-    // Fast path: localStorage already names the client in the URL → no fetch.
-    if (stored && slugify(stored) === routeSlug) {
+    // Fast path: localStorage already names the client in the URL AND holds its
+    // type (the layout is picked from it) → no fetch.
+    if (stored && slugify(stored) === routeSlug && salesViewedClientType()) {
       return { ok: true, changed: false };
     }
     try {
@@ -201,7 +207,10 @@ const ensureClientContextFromRoute = async (routeSlug) => {
       localStorage.setItem("selectedClientNomenId", match.client_nomen); // nomen id
       localStorage.setItem("selectedClientName", match.client_nomen_name);
       // NOT selectedClientId — admin-only (as_client_id preview).
-      return { ok: true, changed: true };
+      setViewedClientType(match.client_nomen_name, match.client_type);
+      // Only a different client is a context change; filling in a missing type
+      // for the client already selected needs no cache bust.
+      return { ok: true, changed: stored !== match.client_nomen_name };
     } catch (err) {
       console.error(
         "ClientDashboard: failed to resolve sales client from route",
@@ -291,9 +300,11 @@ export default function MainDashboard() {
   // Every role now reads /dashboard/ledger/ — one call, one shape on this side.
   // What differs is which MONEY the endpoint returns, and therefore which reader
   // decodes it:
-  //   • admin / CM / sales / coordination / accounts → `spend` + `cpl`, RAW
+  //   • admin / CM / coordination / accounts → `spend` + `cpl`, RAW
   //     agency cost, via readDashboardLedger()
-  //   • client → `premium_spend` + `premium_cpl` (marked-up for hybrid, leads ×
+  //   • client, AND sales reading one of its own clients (the backend sends
+  //     sales exactly that client's payload) → `premium_spend` + `premium_cpl`
+  //     (marked-up for hybrid, leads ×
   //     fixed_cpl for CPL, raw passthrough for retainer, who pay a flat fee), via
   //     readClientLedger(). A client payload carries NO `spend` / `cpl` keys at
   //     all, so a raw figure has no route onto a client's screen.
@@ -310,6 +321,9 @@ export default function MainDashboard() {
     }
   };
   const isClientViewer = () => authRole() === "client";
+  // Client-shaped payload on screen: a client's own login, or sales. Sales must
+  // see exactly what their client sees — never the raw agency cost.
+  const readsClientPayload = () => seesClientView();
 
   // ── Read from global store via accessors ─────────────────────────────────────
   const projects = () => projectsCache.data;
@@ -381,7 +395,10 @@ export default function MainDashboard() {
     return localStorage.getItem("selectedClientNomenId") || null;
   };
 
-  const { isRetainer, iscpl, ishybrid, isAdmin } = clientRole();
+  // The layout follows the client being SHOWN: a sales login gets the type of
+  // the client it opened (from the sales roster), everyone else their own
+  // type exactly as before.
+  const { isRetainer, iscpl, ishybrid, isAdmin } = shownClientRole();
   const { handleSort, getSortIcon, sortData, resetSort } = useColumnSort();
 
   const params = useParams();
@@ -887,12 +904,24 @@ export default function MainDashboard() {
   // "unset": the backend then defaults to month-to-date, and it floors at
   // 2026-04-01 and caps at today itself, so nothing is clamped here.
   //
-  const ledgerRangeKey = () => ({
-    client: selectedClientNomen() ?? "self",
-    scope: scopeKey(),
-    start: ymd(fromDate()),
-    end: ymd(toDate()),
-  });
+  // Sales on a client page: hold every client-scoped call (ledger, summary)
+  // until the URL's client is the one selected. On a direct visit the roster
+  // reconcile lands after the first render, and without this the first ledger
+  // and summary calls went out with no client scope at all.
+  const salesScopeReady = () => {
+    if (authRole() !== "sales") return true;
+    const nomen = selectedClientNomen();
+    const slug = params["client-nomen-name"];
+    return !!nomen && !!slug && slugify(nomen) === slug;
+  };
+
+  const ledgerRangeKey = () =>
+    salesScopeReady() && {
+      client: selectedClientNomen() ?? "self",
+      scope: scopeKey(),
+      start: ymd(fromDate()),
+      end: ymd(toDate()),
+    };
 
   // The CARD range (the preset chips above the hero) — a different picker, and
   // routinely a different window, so the hero gets its own request rather than
@@ -902,6 +931,7 @@ export default function MainDashboard() {
   // cardLedger() then reads the calendar response instead.
   const cardRangeKey = () => {
     const cal = ledgerRangeKey();
+    if (!cal) return false;
     const { from, to } = getCardDateRange();
     const start = ymd(from);
     const end = ymd(to);
@@ -926,7 +956,7 @@ export default function MainDashboard() {
       // so readDashboardLedger would read a raw key that isn't there and total
       // ₹0 — visibly wrong, which is the failure mode we want. This is the ONLY
       // place the two decoders are chosen between.
-      const read = isClientViewer() ? readClientLedger : readDashboardLedger;
+      const read = readsClientPayload() ? readClientLedger : readDashboardLedger;
       return { ...read(res), scopeSig };
     } catch (err) {
       // A failed ledger must NOT read as "this client spent nothing" — loaded
@@ -1454,12 +1484,13 @@ export default function MainDashboard() {
   // because a dashboard that can't reach this endpoint must not imply "zero
   // replacements".
   const [summaryRes, { refetch: refetchSummary }] = createResource(
-    () => ({
-      client: selectedClientNomen() ?? "self",
-      scope: scopeKey(),
-      from: fromDate(),
-      to: toDate(),
-    }),
+    () =>
+      salesScopeReady() && {
+        client: selectedClientNomen() ?? "self",
+        scope: scopeKey(),
+        from: fromDate(),
+        to: toDate(),
+      },
     async (key) => {
       try {
         return await fetchDashboardSummary({
@@ -1636,8 +1667,8 @@ export default function MainDashboard() {
   );
 
   const windowKey = (w) => {
-    if (!w) return false;
     const cal = ledgerRangeKey();
+    if (!w || !cal) return false;
     return { client: cal.client, scope: cal.scope, start: w.start, end: w.end };
   };
   const sameKey = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -1921,7 +1952,7 @@ export default function MainDashboard() {
                 budget figure. The backend already strips budget for them
                 (so r.budget reads 0), and this keeps the line off even if a
                 budget value ever comes through again. */}
-            {r.budget > 0 && !(isClientViewer() && iscpl()) && (
+            {r.budget > 0 && !(readsClientPayload() && iscpl()) && (
               <>
                 {" "}
                 <b>{inr(idle)}</b> of its {inr(r.budget)} budget is sitting

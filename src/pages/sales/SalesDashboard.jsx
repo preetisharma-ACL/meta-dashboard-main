@@ -5,12 +5,13 @@ import {
   fetchSalesClients,
   fetchSalesSummary,
   fetchSalesPayments,
+  selectSalesClient,
 } from "../../services/sales";
+import { clearViewedClientType } from "../../hooks/useRole";
 import { currentUser } from "../../stores/currentUser";
 import {
   fmtMoney,
   fmtNum,
-  isMissing,
   remainingTile,
 } from "../../components/sales/salesFormat";
 
@@ -19,16 +20,6 @@ const currentMonthStr = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 };
-
-// Money → number | null (never coerce a missing money field to 0 — a missing
-// figure must render "—", not a healthy ₹0).
-const numOrNull = (v) => {
-  if (isMissing(v)) return null;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : null;
-};
-// CPL: 2-decimal money; missing → "—".
-const fmtCPL = (val) => fmtMoney(val, 2);
 
 // A client route is "/:client-nomen-name" where the slug is the raw nomen name
 // lowercased with runs of whitespace collapsed to "-" (see Clients.jsx:413 and
@@ -138,6 +129,7 @@ export default function SalesDashboard() {
     localStorage.removeItem("selectedClientNomenId");
     localStorage.removeItem("selectedClientId");
     localStorage.removeItem("selectedClientName");
+    clearViewedClientType();
   });
 
   // ── Merged summary across the manager's onboarded book ──────────────────────
@@ -149,21 +141,13 @@ export default function SalesDashboard() {
     },
   );
 
+  // Counts only. With no client in scope the backend sends sales no money at
+  // all (no total_spend, avg_cpl or total_budget): money for a sales login only
+  // ever comes per client, in that client's own shape, on the client's pages.
   const summary = createMemo(() => {
     const d = summaryRes() ?? {};
-    const spend = numOrNull(d.total_spend); // money → null when absent, never 0
-    const leads = Number(d.total_leads) || 0; // count — 0 is meaningful
     return {
-      budget: numOrNull(d.total_budget),
-      spend,
-      leads,
-      // Prefer the server's avg_cpl; else derive from spend/leads. null when
-      // neither is available so the tile shows "—", not ₹0.
-      cpl: !isMissing(d.avg_cpl)
-        ? numOrNull(d.avg_cpl)
-        : spend != null && leads > 0
-          ? spend / leads
-          : null,
+      leads: Number(d.total_leads) || 0,
       impressions: Number(d.total_impressions) || 0,
       clicks: Number(d.total_clicks) || 0,
       active: Number(d.active_campaigns) || 0,
@@ -172,11 +156,6 @@ export default function SalesDashboard() {
   });
 
   const summaryLoading = () => summaryRes.loading;
-  const utilPct = () => {
-    const b = summary().budget;
-    const s = summary().spend;
-    return b && b > 0 && s != null ? Math.min((s / b) * 100, 100) : 0;
-  };
 
   // ── Roster of onboarded clients ─────────────────────────────────────────────
   const [clientsRes] = createResource(async () => {
@@ -209,15 +188,11 @@ export default function SalesDashboard() {
   const remainingTileData = () =>
     remainingTile("Remaining", paymentsTotals().closing_inc_gst);
 
+  // Scope by nomen and record the client's type (it picks the client layout);
+  // never selectedClientId, the admin-only as_client_id preview key.
   const handleCardClick = (client) => {
-    const name = client.client_nomen_name;
-    // Sales scopes purely by nomen. Write name + nomen id + display name; do NOT
-    // write selectedClientId — that Client PK feeds as_client_id ("preview as
-    // client"), which is admin-only.
-    localStorage.setItem("selectedClientNomen", name);
-    localStorage.setItem("selectedClientNomenId", client.client_nomen);
-    localStorage.setItem("selectedClientName", name);
-    navigate(`/${slugify(name)}`);
+    const name = selectSalesClient(client);
+    if (name) navigate(`/${slugify(name)}`);
   };
 
   // ── Hero tiles ──────────────────────────────────────────────────────────────
@@ -225,14 +200,10 @@ export default function SalesDashboard() {
     <span class="inline-block h-7 w-24 bg-gray-200 dark:bg-gray-700 rounded animate-pulse align-middle" />
   );
   const tiles = createMemo(() => [
-    { label: "Total spend", value: fmtMoney(summary().spend), tone: "text-[#14233A] dark:text-white" },
     { label: "Leads generated", value: fmtNum(summary().leads), tone: "text-[#14233A] dark:text-white" },
-    {
-      label: "Average CPL",
-      value: summary().leads > 0 ? fmtCPL(summary().cpl) : "—",
-      tone: "text-[#14233A] dark:text-white",
-    },
     { label: "Active campaigns", value: fmtNum(summary().active), tone: "text-[#15966A]" },
+    { label: "Impressions", value: fmtNum(summary().impressions), tone: "text-[#14233A] dark:text-white" },
+    { label: "Clicks", value: fmtNum(summary().clicks), tone: "text-[#14233A] dark:text-white" },
   ]);
 
   return (
@@ -310,57 +281,14 @@ export default function SalesDashboard() {
         </For>
       </div>
 
-      {/* ════════ BUDGET RAIL + STATUS CHIPS ════════ */}
+      {/* ════════ PROJECT STATUS ════════
+          Counts only: the old "spend against budget" rail is gone, because
+          sales get no money outside one client. */}
+      <Show when={summary().statuses.length > 0}>
       <div class="bg-gray-50 dark:bg-gray-800 border border-[#E2E8F1] dark:border-gray-700 rounded-xl shadow-[0_1px_2px_rgba(16,29,49,.05),0_4px_14px_rgba(16,29,49,.04)] p-5 sm:p-6 mb-8">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <p class="text-xs font-bold uppercase tracking-wider text-[#8593A8] dark:text-gray-400">
-              Spend against budget
-            </p>
-            <p class="text-sm text-[#54657E] dark:text-gray-400 mt-1">
-              <b class="text-[#14233A] dark:text-white">{fmtMoney(summary().spend)}</b>
-              {" "}spent
-              <Show when={summary().budget > 0}>
-                {" "}of{" "}
-                <b class="text-[#14233A] dark:text-white">{fmtMoney(summary().budget)}</b>
-                {" "}budgeted · {utilPct().toFixed(1)}% utilised
-              </Show>
-            </p>
-          </div>
-          <div class="flex gap-6 text-right">
-            <div>
-              <p class="text-xs font-bold uppercase tracking-wider text-[#8593A8] dark:text-gray-400">
-                Impressions
-              </p>
-              <p class="text-lg font-bold text-[#14233A] dark:text-white mt-0.5">
-                {fmtNum(summary().impressions)}
-              </p>
-            </div>
-            <div>
-              <p class="text-xs font-bold uppercase tracking-wider text-[#8593A8] dark:text-gray-400">
-                Clicks
-              </p>
-              <p class="text-lg font-bold text-[#14233A] dark:text-white mt-0.5">
-                {fmtNum(summary().clicks)}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <Show when={summary().budget > 0}>
-          <div class="mt-5">
-            <div class="relative h-4 rounded-full bg-[#EAEFF6] dark:bg-gray-900 border border-[#E2E8F1] dark:border-gray-700">
-              <div
-                class="absolute inset-y-0 left-0 rounded-full bg-gradient-to-r from-[#AC2334] to-[#C9374B] transition-all duration-700"
-                style={`width:${utilPct()}%`}
-              ></div>
-            </div>
-          </div>
-        </Show>
-
         {/* project-status chips */}
         <Show when={summary().statuses.length > 0}>
-          <div class="flex flex-wrap items-center gap-2 mt-5 pt-4 border-t border-[#E2E8F1] dark:border-gray-700">
+          <div class="flex flex-wrap items-center gap-2">
             <span class="text-[11px] font-bold uppercase tracking-wider text-[#8593A8] dark:text-gray-500 mr-1">
               Projects
             </span>
@@ -377,6 +305,7 @@ export default function SalesDashboard() {
           </div>
         </Show>
       </div>
+      </Show>
 
       {/* ════════ THIS MONTH · PAYMENTS (compact, links to Client Payments) ════════ */}
       <A

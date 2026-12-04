@@ -24,7 +24,7 @@ import {
   setCampaignDetailsCache,
   isCampaignCacheStale,
 } from "../cacheStore/appStore";
-import useRole from "../hooks/useRole";
+import useRole, { seesClientView } from "../hooks/useRole";
 import AIInsightButton from "../components/AIInsightButton";
 import CampaignStatusControl from "../components/CampaignStatusControl";
 import CampaignBudgetControl from "../components/CampaignBudgetControl";
@@ -36,7 +36,10 @@ import { DateRangeFilter } from "../components/DateRangeFilter";
 const SHOW_ROAS = false;
 
 export default function CampaignDetails() {
-  const { userRole, isAdmin, isClient } = useRole();
+  const { userRole, isAdmin } = useRole();
+  // A client's own login, or sales reading one of its clients: the backend
+  // sends sales that client's payload, and sales see the page as the client.
+  const isClient = () => seesClientView();
 
   const params = useParams();
   const campaignId = params.id;
@@ -45,8 +48,8 @@ export default function CampaignDetails() {
   const campaign = () => campaignDetailsCache[campaignId]?.data ?? null;
 
   // Campaign name as shown outside the admin header. A client login's names
-  // arrive as "ClientNomen | Project | N" and the client sees all three parts;
-  // other non-admin roles keep the first two segments, as before.
+  // arrive as "ClientNomen | Project | N" and the client (and sales) see all
+  // three parts; other non-admin roles keep the first two segments, as before.
   const shownName = () => {
     const parts = (campaign()?.name ?? "").split("|").map((s) => s.trim());
     return (isClient() ? parts.filter(Boolean) : parts.slice(0, 2)).join(" | ");
@@ -419,7 +422,7 @@ export default function CampaignDetails() {
                   {shownName()}
                 </td>
               </tr>
-              {/* ad_account_name is not sent to client logins. */}
+              {/* ad_account_name is not sent to client or sales logins. */}
               <Show when={!isClient()}>
                 <tr class="border-b dark:border-gray-700">
                   <td class="p-4 text-gray-500 dark:text-gray-400 flex items-center gap-2">

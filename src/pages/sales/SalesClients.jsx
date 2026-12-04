@@ -1,6 +1,6 @@
 import { createResource, createSignal, createMemo, For, Show } from "solid-js";
 import { useNavigate } from "@solidjs/router";
-import { fetchSalesClients } from "../../services/sales";
+import { fetchSalesClients, selectSalesClient } from "../../services/sales";
 import { typeBadge } from "../../components/sales/salesFormat";
 import { CMChips } from "../../components/sales/salesUI";
 import Avatar from "../../components/common/Avatar";
@@ -108,14 +108,11 @@ export default function SalesClients() {
     setClientTypes(ALL_TYPE_KEYS);
   };
 
+  // Scope by nomen and record the client's type (it picks the client layout);
+  // never selectedClientId, the admin-only as_client_id preview key.
   const openClient = (client) => {
-    const name = client.client_nomen_name;
-    // Sales scopes purely by nomen. Write name + nomen id + display name; NEVER
-    // selectedClientId — that Client PK feeds as_client_id (admin-only preview).
-    localStorage.setItem("selectedClientNomen", name);
-    localStorage.setItem("selectedClientNomenId", client.client_nomen);
-    localStorage.setItem("selectedClientName", name);
-    navigate(`/${slugify(name)}`);
+    const name = selectSalesClient(client);
+    if (name) navigate(`/${slugify(name)}`);
   };
 
   return (

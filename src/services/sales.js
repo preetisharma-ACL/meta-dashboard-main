@@ -1,4 +1,9 @@
 import { api } from "../api/api";
+import {
+  isSalesLogin,
+  salesViewedClientType,
+  setViewedClientType,
+} from "../hooks/useRole";
 
 // ─── Sales Manager service layer ──────────────────────────────────────────────
 // Sales tokens are scoped server-side to the manager's own onboarded clients.
@@ -19,11 +24,41 @@ export const fetchSalesClients = async () => {
   return Array.isArray(res?.data) ? res.data : res?.data?.results ?? [];
 };
 
-// Merged summary across ALL of the sales manager's onboarded clients (client-
-// facing money only). For sales tokens the backend merges the whole book, so
-// no client_nomen / as_client_id is sent. Keys mirror the client summary:
-//   total_budget, total_spend, total_leads, avg_cpl, total_impressions,
-//   total_clicks, active_campaigns, project_status_summary
+// Open one of the rep's clients: the scope keys every client page reads, plus
+// the client's type, which picks the client layout (CPL / hybrid / retainer).
+// Sales scope purely by nomen — never selectedClientId, the Client PK behind
+// as_client_id, which is admin-only.
+export const selectSalesClient = (client) => {
+  const name = client?.client_nomen_name;
+  if (!name) return null;
+  localStorage.setItem("selectedClientNomen", name);
+  localStorage.setItem("selectedClientNomenId", client.client_nomen);
+  localStorage.setItem("selectedClientName", name);
+  setViewedClientType(name, client.client_type);
+  return name;
+};
+
+// A sales login on a client page whose type isn't known yet (the URL was
+// opened directly, or before this was stored): look the selected client up in
+// the roster and record its type. No-op for every other role, or when known.
+export const ensureSalesViewedClientType = async () => {
+  if (!isSalesLogin() || salesViewedClientType()) return;
+  const nomen = localStorage.getItem("selectedClientNomen");
+  if (!nomen) return;
+  try {
+    const roster = await fetchSalesClients();
+    const match = roster.find((c) => c.client_nomen_name === nomen);
+    if (match) setViewedClientType(nomen, match.client_type);
+  } catch (err) {
+    console.error("sales: could not resolve the viewed client's type", err);
+  }
+};
+
+// Summary across ALL of the sales manager's onboarded clients. With no client
+// in scope the backend sends sales NO money fields (no total_spend, avg_cpl or
+// total_budget) — only counts: total_leads, total_impressions, total_clicks,
+// active_campaigns, project_status_summary. Money for a sales login only ever
+// comes per client, in that client's own shape.
 // Returns the full envelope so callers can read res.data / res.meta.
 export const fetchSalesSummary = async (startDate, endDate) => {
   let url = `/dashboard/summary/?1=1`;

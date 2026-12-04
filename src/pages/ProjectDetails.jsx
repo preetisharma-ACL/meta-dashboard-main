@@ -44,7 +44,8 @@ import {
 } from "../cacheStore/appStore";
 import Chart from "chart.js/auto";
 import Avatar from "../components/common/Avatar";
-import useRole, { clientRole } from "./../hooks/useRole";
+import useRole, { shownClientRole, seesClientView } from "./../hooks/useRole";
+import { ensureSalesViewedClientType } from "../services/sales";
 
 // rawSpendOf / sumInsightRows / cplFrom live in services/campaignTotals.js —
 // every number in this page's footer goes through them. They are imported, not
@@ -335,15 +336,15 @@ export default function ProjectDetails() {
     JSON.parse(localStorage.getItem("auth") || "null")?.role ?? "client",
   );
   // Admin and campaign managers share the internal view of the ledger: the full
-  // untrimmed campaign name plus the campaign ID column. Clients and sales keep
-  // the short label (project segment only) — they don't own the naming scheme.
+  // untrimmed campaign name plus the campaign ID column.
   const isInternalView = () =>
     userRole() === "admin" || userRole() === "campaign_manager";
 
   // A client login's campaign names arrive as "ClientNomen | Project | N"
   // (N = creation order within that client + project) and the client sees all
-  // three parts. Sales keep the project segment only; admin/CM the raw name.
-  const isClientLogin = () => userRole() === "client";
+  // three parts. Sales reading one of its clients get that client's payload and
+  // see this page exactly as the client does; admin/CM see the raw name.
+  const isClientLogin = () => seesClientView();
   const campaignLabel = (name) => {
     if (!name) return "No Name";
     if (isInternalView()) return name;
@@ -385,7 +386,8 @@ export default function ProjectDetails() {
   const totalPages = () => cachedProject().meta?.total_pages ?? 1;
   const hasNext = () => cachedProject().meta?.has_next ?? false;
   const hasPrev = () => cachedProject().meta?.has_prev ?? false;
-  const { isRetainer, iscpl, ishybrid, isAdmin } = clientRole();
+  // Layout follows the client being SHOWN (a sales login: the client it opened).
+  const { isRetainer, iscpl, ishybrid, isAdmin } = shownClientRole();
 
   // Admin/CM previewing a client → the selected Client PK, sent as as_client_id so
   // the bulk-insights call is scoped/marked-up in preview-as-client mode (matches
@@ -504,6 +506,11 @@ export default function ProjectDetails() {
       loadCampaigns(1, search());
       loadAllCampaignsForTotals(true);
     });
+  });
+
+  // Sales who opened this URL directly: fill in the client's type for the layout.
+  onMount(() => {
+    ensureSalesViewedClientType();
   });
 
   onMount(() => {
@@ -697,8 +704,7 @@ export default function ProjectDetails() {
             // Admin/CM see the full name (matches the paginated table); clients
             // keep the trimmed label. ad_account added so the all-pages set can
             // power the ad-account filter + dropdown.
-            // Sales get the start date appended to tell same-project rows
-            // apart; a client's name already ends in its own number N.
+            // A client's (and sales') name already ends in its own number N.
             campaign_name:
               isInternalView() || isClientLogin() || !item.name
                 ? campaignLabel(item.name)
@@ -1515,12 +1521,12 @@ export default function ProjectDetails() {
               <th class="p-3" onClick={() => handleSort("totalLeads")}>
                 {rangeLabel()} Leads {getSortIcon("totalLeads")}
               </th>
-              {(userRole() === "client" || userRole() === "admin") && (
+              {(isClientLogin() || userRole() === "admin") && (
                 <th class="p-3" onClick={() => handleSort("totalClicks")}>
                   {rangeLabel()} Clicks {getSortIcon("totalClicks")}
                 </th>
               )}
-              {(userRole() === "client" || userRole() === "admin") && (
+              {(isClientLogin() || userRole() === "admin") && (
                 <th class="p-3" onClick={() => handleSort("totalReach")}>
                   {rangeLabel()} Impression {getSortIcon("totalReach")}
                 </th>
@@ -1597,10 +1603,10 @@ export default function ProjectDetails() {
                     </span>
                   </td>
                   <td class="p-3 font-semibold">{row.totalLeads}</td>
-                  {(userRole() === "client" || userRole() === "admin") && (
+                  {(isClientLogin() || userRole() === "admin") && (
                     <td class="p-3">{row.totalClicks}</td>
                   )}
-                  {(userRole() === "client" || userRole() === "admin") && (
+                  {(isClientLogin() || userRole() === "admin") && (
                     <td class="p-3">{row.totalReach}</td>
                   )}
                   <Show when={!iscpl()}>
@@ -1665,14 +1671,14 @@ export default function ProjectDetails() {
               </td>
 
               {/* Clicks */}
-              {(userRole() === "client" || userRole() === "admin") && (
+              {(isClientLogin() || userRole() === "admin") && (
                 <td class="text-blue-700 dark:text-blue-300 font-bold">
                   {showTotal(footerTotals().totalClicks)}
                 </td>
               )}
 
               {/* Reach */}
-              {(userRole() === "client" || userRole() === "admin") && (
+              {(isClientLogin() || userRole() === "admin") && (
                 <td class="text-indigo-700 dark:text-indigo-300 font-bold">
                   {showTotal(footerTotals().totalReach)}
                 </td>
