@@ -135,9 +135,18 @@ export default function SalesDashboard() {
   // ── Merged summary across the manager's onboarded book ──────────────────────
   const [summaryRes] = createResource(
     () => ({ start: fromDate() || undefined, end: toDate() || undefined }),
+    // Never let the resource itself error: reading an errored resource throws,
+    // which froze the tiles in their loading state (three blank, Clicks on the
+    // skeleton) and hid that the call had failed. A failure comes back as
+    // { error } and the tiles say so.
     async (s) => {
-      const res = await fetchSalesSummary(s.start, s.end);
-      return res?.data ?? {};
+      try {
+        const res = await fetchSalesSummary(s.start, s.end);
+        return res?.data ?? {};
+      } catch (err) {
+        console.error("[SalesDashboard] /dashboard/summary/ failed", err);
+        return { error: { status: err?.status ?? null, message: err?.message || "Request failed" } };
+      }
     },
   );
 
@@ -156,6 +165,7 @@ export default function SalesDashboard() {
   });
 
   const summaryLoading = () => summaryRes.loading;
+  const summaryError = () => summaryRes()?.error ?? null;
 
   // ── Roster of onboarded clients ─────────────────────────────────────────────
   const [clientsRes] = createResource(async () => {
@@ -196,7 +206,10 @@ export default function SalesDashboard() {
   };
 
   // ── Hero tiles ──────────────────────────────────────────────────────────────
-  const TILE_SKELETON = (
+  // A component, not one shared element: a single DOM node can sit in only one
+  // place, so a shared skeleton showed on the last tile only and left the other
+  // three looking blank while loading.
+  const TileSkeleton = () => (
     <span class="inline-block h-7 w-24 bg-gray-200 dark:bg-gray-700 rounded animate-pulse align-middle" />
   );
   const tiles = createMemo(() => [
@@ -272,14 +285,21 @@ export default function SalesDashboard() {
                 {t.label}
               </p>
               <p class={`text-2xl font-bold mt-1.5 ${t.tone}`}>
-                <Show when={!summaryLoading()} fallback={TILE_SKELETON}>
-                  {t.value}
+                <Show when={!summaryLoading()} fallback={<TileSkeleton />}>
+                  {summaryError() ? "—" : t.value}
                 </Show>
               </p>
             </div>
           )}
         </For>
       </div>
+      <Show when={!summaryLoading() && summaryError()}>
+        <p class="-mt-3 mb-6 text-sm text-[#AC2334] dark:text-red-300">
+          Couldn't load these counts
+          {summaryError().status ? ` (HTTP ${summaryError().status})` : ""}:{" "}
+          {summaryError().message}
+        </p>
+      </Show>
 
       {/* ════════ PROJECT STATUS ════════
           Counts only: the old "spend against budget" rail is gone, because
