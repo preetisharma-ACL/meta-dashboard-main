@@ -15,11 +15,10 @@ import {
   remainingTile,
 } from "../../components/sales/salesFormat";
 import {
-  ACTIVITY_RUNNING,
-  ACTIVITY_PAUSED,
-  ACTIVITY_UNKNOWN,
-  normaliseActivity,
-} from "../../services/campaignActivity";
+  createSalesActivityFilter,
+  SalesActivityPills,
+  SALES_ACTIVITY_DEFAULT,
+} from "../../components/sales/SalesActivityFilter";
 
 // Current month as "YYYY-MM" for the payments strip.
 const currentMonthStr = () => {
@@ -184,36 +183,9 @@ export default function SalesDashboard() {
   });
   const clients = () => clientsRes() ?? [];
 
-  // ── Active / Inactive filter (default Active) ───────────────────────────────
-  // "Active" = campaign_activity "running" (at least one live campaign), the
-  // DERIVED fact — not the manual engagement_status label. A row without the
-  // field is UNKNOWN, never counted as inactive (see services/campaignActivity).
-  // If no row carries the field at all, the roster predates it: the filter
-  // hides and every client shows, rather than an empty "Active" list.
-  const [activityFilter, setActivityFilter] = createSignal(ACTIVITY_RUNNING);
-  const activityCounts = createMemo(() => {
-    const acc = { [ACTIVITY_RUNNING]: 0, [ACTIVITY_PAUSED]: 0, [ACTIVITY_UNKNOWN]: 0 };
-    for (const c of clients()) acc[normaliseActivity(c?.campaign_activity)] += 1;
-    return acc;
-  });
-  const hasActivityField = () =>
-    clients().some((c) => c?.campaign_activity != null);
-  const activityPills = createMemo(() => {
-    const n = activityCounts();
-    const pills = [
-      { key: ACTIVITY_RUNNING, label: "Active", count: n[ACTIVITY_RUNNING] },
-      { key: ACTIVITY_PAUSED, label: "Inactive", count: n[ACTIVITY_PAUSED] },
-    ];
-    if (n[ACTIVITY_UNKNOWN] > 0)
-      pills.push({ key: ACTIVITY_UNKNOWN, label: "Unknown", count: n[ACTIVITY_UNKNOWN] });
-    pills.push({ key: "all", label: "All", count: clients().length });
-    return pills;
-  });
-  const visibleClients = createMemo(() => {
-    const f = activityFilter();
-    if (!hasActivityField() || f === "all") return clients();
-    return clients().filter((c) => normaliseActivity(c?.campaign_activity) === f);
-  });
+  // ── Active / Inactive filter (default Active; shared with /sales/clients) ───
+  const activity = createSalesActivityFilter(clients);
+  const visibleClients = createMemo(() => clients().filter(activity.matches));
 
   // ── Compact payments strip (current month) → links to /client-payments ──────
   // Same feed as the merged Client Payments screen (the backend scopes it to
@@ -415,33 +387,7 @@ export default function SalesDashboard() {
       </div>
 
       <Show when={!clientsRes.loading && clients().length > 0}>
-        <Show
-          when={hasActivityField()}
-          fallback={
-            <p class="mb-4 text-sm text-[#8593A8] dark:text-gray-400">
-              Activity status isn't available for these clients yet. Showing all clients.
-            </p>
-          }
-        >
-          <div class="flex flex-wrap gap-2 mb-4">
-            <For each={activityPills()}>
-              {(p) => (
-                <button
-                  onClick={() => setActivityFilter(p.key)}
-                  aria-pressed={activityFilter() === p.key}
-                  class={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-sm font-medium transition-all duration-200 border ${
-                    activityFilter() === p.key
-                      ? "bg-[#AC2334] text-white border-[#AC2334] shadow-md"
-                      : "bg-gray-50 text-[#54657E] border-[#E2E8F1] hover:border-[#AC2334]/40 hover:text-[#AC2334] dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-700 dark:hover:text-white"
-                  }`}
-                >
-                  {p.label}
-                  <span class="font-bold">{fmtNum(p.count)}</span>
-                </button>
-              )}
-            </For>
-          </div>
-        </Show>
+        <SalesActivityPills f={activity} class="mb-4" />
       </Show>
 
       <Show
@@ -466,7 +412,7 @@ export default function SalesDashboard() {
         >
           <Show when={visibleClients().length === 0}>
             <div class="bg-gray-50 dark:bg-gray-800 border border-[#E2E8F1] dark:border-gray-700 rounded-xl p-10 text-center text-[#8593A8] dark:text-gray-500">
-              {activityFilter() === ACTIVITY_RUNNING
+              {activity.filter() === SALES_ACTIVITY_DEFAULT
                 ? "None of your clients has a live campaign right now."
                 : "No clients in this group."}
             </div>

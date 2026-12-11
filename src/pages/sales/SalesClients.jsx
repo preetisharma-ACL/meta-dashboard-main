@@ -8,6 +8,10 @@ import {
   CLIENT_TYPES,
   toggleClientTypeIn,
 } from "../../components/funding/ClientTypeFilter";
+import {
+  createSalesActivityFilter,
+  SalesActivitySegmented,
+} from "../../components/sales/SalesActivityFilter";
 
 // A client route is "/:client-nomen-name" — nomen name lowercased, whitespace
 // runs collapsed to "-" (matches Clients.jsx:413 and ClientDashboard's slugify).
@@ -39,6 +43,8 @@ export default function SalesClients() {
   const [clientTypes, setClientTypes] = createSignal(ALL_TYPE_KEYS);
   const [sortKey, setSortKey] = createSignal("name"); // "name" | "type"
   const [sortDir, setSortDir] = createSignal("asc");
+  // Active / Inactive (default Active) — same filter as the sales home.
+  const activity = createSalesActivityFilter(clients);
 
   const toggleSort = (key) => {
     if (sortKey() === key) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
@@ -64,7 +70,7 @@ export default function SalesClients() {
       : String(c.client_nomen_name ?? "").toLowerCase();
 
   const visibleClients = createMemo(() => {
-    let data = [...clients()];
+    let data = clients().filter(activity.matches);
 
     // Search — client name or any campaign-manager name/email.
     const q = search().trim().toLowerCase();
@@ -102,10 +108,14 @@ export default function SalesClients() {
   });
 
   const hasActiveFilters = () =>
-    search().trim() || clientTypes().length < ALL_TYPE_KEYS.length;
+    search().trim() ||
+    clientTypes().length < ALL_TYPE_KEYS.length ||
+    activity.isChanged();
+  // Back to the defaults — which for activity is Active, not All.
   const clearFilters = () => {
     setSearch("");
     setClientTypes(ALL_TYPE_KEYS);
+    activity.reset();
   };
 
   // Scope by nomen and record the client's type (it picks the client layout);
@@ -118,120 +128,80 @@ export default function SalesClients() {
   return (
     <section class="w-full px-4 sm:px-6 lg:px-8 py-6 bg-gray-50 dark:bg-gray-900 min-h-screen">
       {/* ════════ HEADER ════════ */}
-      <div class="mb-6">
+      <div class="mb-5">
         <p class="text-xs font-bold uppercase tracking-[0.12em] text-[#AC2334] mb-1.5">
           Sales manager · My clients
         </p>
-        <h1 class="text-2xl font-bold text-[#14233A] dark:text-white mb-1">
+        <h1 class="text-2xl font-bold text-[#14233A] dark:text-white">
           Clients
         </h1>
-        <p class="text-md text-[#54657E] dark:text-gray-400">
-          {clients().length} onboarded · click a row to open that client's
-          dashboard
+        <p class="mt-1 text-sm text-[#54657E] dark:text-gray-400">
+          <b class="font-semibold text-[#14233A] dark:text-gray-200">
+            {clients().length}
+          </b>{" "}
+          onboarded · click a row to open that client's dashboard
         </p>
       </div>
 
-      {/* ════════ CONTROLS: type toggle · search · clear (all left-aligned) ════════ */}
+      {/* ════════ TOOLBAR ════════
+          Row 1: activity (segmented) · client type.
+          Row 2: search · clear. */}
       <Show when={!clientsRes.loading && clients().length > 0}>
-        <div class="flex-col sm:flex-wrap sm:items-center gap-3 mb-5">
-          {/* Type toggle — multi-select pills */}
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="text-[11px] font-bold uppercase tracking-wider text-[#8593A8] dark:text-gray-400 mr-1">
-              Client type
-            </span>
-            <For each={CLIENT_TYPES}>
-              {(t) => {
-                const on = () => clientTypes().includes(t.key);
-                return (
-                  <button
-                    onClick={() =>
-                      setClientTypes((prev) => toggleClientTypeIn(prev, t.key))
-                    }
-                    aria-pressed={on()}
-                    class={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[13px] font-semibold border transition-colors whitespace-nowrap ${
-                      on()
-                        ? "bg-[#14233A] text-white border-[#14233A]"
-                        : "bg-gray-50 dark:bg-gray-800 text-[#54657E] dark:text-gray-300 border-[#E2E8F1] dark:border-gray-700 hover:border-[#14233A]/40"
-                    }`}
-                  >
-                    <svg
-                      class="w-3.5 h-3.5"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2.5"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
+        <div class="mb-4 bg-gray-50 dark:bg-gray-800 border border-[#E2E8F1] dark:border-gray-700 rounded-xl shadow-[0_1px_2px_rgba(16,29,49,.05),0_4px_14px_rgba(16,29,49,.04)]">
+          <div class="flex flex-col xl:flex-row xl:items-center gap-3 xl:gap-5 p-3 sm:p-4">
+            <SalesActivitySegmented f={activity} />
+
+            <span class="hidden xl:block w-px h-8 bg-[#E2E8F1] dark:bg-gray-700" />
+
+            {/* Client type — multi-select, coloured like the Type badges below */}
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-[11px] font-bold uppercase tracking-wider text-[#8593A8] dark:text-gray-400 mr-1">
+                Client type
+              </span>
+              <For each={CLIENT_TYPES}>
+                {(t) => {
+                  const on = () => clientTypes().includes(t.key);
+                  return (
+                    <button
+                      onClick={() =>
+                        setClientTypes((prev) => toggleClientTypeIn(prev, t.key))
+                      }
+                      aria-pressed={on()}
+                      class={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-xs font-bold uppercase tracking-wide border transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#AC2334]/30 ${
+                        on()
+                          ? `${typeBadge(t.key)} border-transparent`
+                          : "bg-transparent text-[#8593A8] dark:text-gray-500 border-dashed border-[#C3CDDB] dark:border-gray-600 hover:text-[#54657E] hover:border-[#8593A8]"
+                      }`}
                     >
-                      <Show
-                        when={on()}
-                        fallback={
-                          <circle cx="12" cy="12" r="9" stroke-width="1.6" />
-                        }
+                      <svg
+                        class="w-3.5 h-3.5"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2.75"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
                       >
-                        <path d="M20 6L9 17l-5-5" />
-                      </Show>
-                    </svg>
-                    {t.label}
-                  </button>
-                );
-              }}
-            </For>
-          </div>
-          
-          {/* Search */}
-          <div class="relative w-full sm:w-80 mt-4 ">
-            <svg
-              class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#8593A8]"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              viewBox="0 0 24 24"
-            >
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                d="M21 21l-4.35-4.35M11 19a8 8 0 100-16 8 8 0 000 16z"
-              />
-            </svg>
-            <input
-              type="text"
-              value={search()}
-              onInput={(e) => setSearch(e.currentTarget.value)}
-              placeholder="Search client or campaign manager…"
-              class="w-full pl-9 pr-9 py-2.5 rounded-lg text-sm bg-white dark:bg-gray-800 text-[#14233A] dark:text-gray-200 border border-[#E2E8F1] dark:border-gray-700 placeholder:text-[#8593A8] focus:outline-none focus:ring-2 focus:ring-[#AC2334]/25 focus:border-[#AC2334]"
-            />
-            <Show when={search()}>
-              <button
-                onClick={() => setSearch("")}
-                aria-label="Clear search"
-                class="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8593A8] hover:text-[#AC2334]"
-              >
-                <svg
-                  class="w-4 h-4"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  viewBox="0 0 24 24"
-                >
-                  <path
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    d="M6 18L18 6M6 6l12 12"
-                  />
-                </svg>
-              </button>
-            </Show>
+                        <Show
+                          when={on()}
+                          fallback={<circle cx="12" cy="12" r="8" stroke-width="2" />}
+                        >
+                          <path d="M20 6L9 17l-5-5" />
+                        </Show>
+                      </svg>
+                      {t.label}
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
           </div>
 
-          {/* Clear all filters */}
-          <Show when={hasActiveFilters()}>
-            <button
-              onClick={clearFilters}
-              class="inline-flex items-center gap-1.5 px-3.5 py-2 mt-2 rounded-lg text-sm font-semibold text-[#AC2334] dark:text-red-300 bg-[#FBEEF0] dark:bg-red-900/30 hover:bg-[#F7DDE1] dark:hover:bg-red-900/50 transition-colors whitespace-nowrap"
-            >
+          <div class="flex flex-col sm:flex-row sm:items-center gap-3 px-3 sm:px-4 py-3 border-t border-[#EEF2F7] dark:border-gray-700 bg-[#FAFBFD] dark:bg-gray-800/60 rounded-b-xl">
+            {/* Search */}
+            <div class="relative w-full sm:w-96">
               <svg
-                class="w-4 h-4"
+                class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#8593A8]"
                 fill="none"
                 stroke="currentColor"
                 stroke-width="2"
@@ -240,12 +210,41 @@ export default function SalesClients() {
                 <path
                   stroke-linecap="round"
                   stroke-linejoin="round"
-                  d="M6 18L18 6M6 6l12 12"
+                  d="M21 21l-4.35-4.35M11 19a8 8 0 100-16 8 8 0 000 16z"
                 />
               </svg>
-              Clear filters
-            </button>
-          </Show>
+              <input
+                type="text"
+                value={search()}
+                onInput={(e) => setSearch(e.currentTarget.value)}
+                placeholder="Search client or campaign manager…"
+                class="w-full h-10 pl-9 pr-9 rounded-xl text-sm bg-white dark:bg-gray-900 text-[#14233A] dark:text-gray-200 border border-[#E2E8F1] dark:border-gray-700 placeholder:text-[#8593A8] focus:outline-none focus:ring-2 focus:ring-[#AC2334]/20 focus:border-[#AC2334] transition"
+              />
+              <Show when={search()}>
+                <button
+                  onClick={() => setSearch("")}
+                  aria-label="Clear search"
+                  class="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-[#8593A8] hover:text-[#AC2334]"
+                >
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
+              </Show>
+            </div>
+
+            <Show when={hasActiveFilters()}>
+              <button
+                onClick={clearFilters}
+                class="self-start sm:self-auto inline-flex items-center gap-1 h-9 px-3 rounded-lg text-sm font-semibold text-[#AC2334] dark:text-red-300 hover:bg-[#FBEEF0] dark:hover:bg-red-900/30 transition-colors whitespace-nowrap"
+              >
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+                Clear filters
+              </button>
+            </Show>
+          </div>
         </div>
       </Show>
 
@@ -269,7 +268,7 @@ export default function SalesClients() {
             </div>
           }
         >
-          {/* Result count / empty-after-filter */}
+          {/* Result count */}
           <p class="text-sm text-[#54657E] dark:text-gray-400 mb-3">
             Showing <b class="text-[#14233A] dark:text-white">{visibleClients().length}</b>{" "}
             of {clients().length}
@@ -279,7 +278,7 @@ export default function SalesClients() {
             when={visibleClients().length > 0}
             fallback={
               <div class="bg-gray-50 dark:bg-gray-800 border border-[#E2E8F1] dark:border-gray-700 rounded-xl p-10 text-center text-[#8593A8] dark:text-gray-500">
-                No clients match your search.
+                No clients match these filters.
               </div>
             }
           >
