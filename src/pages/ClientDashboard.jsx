@@ -263,7 +263,9 @@ const ensureClientContextFromRoute = async (routeSlug) => {
 export default function MainDashboard() {
   // Ledger opens on live work only — "All" (and every other status) stays one
   // pick away in the dropdown; the filter itself is unchanged.
-  const [statusFilter, setStatusFilter] = createSignal("active");
+  // Default "in_range": every active project, plus paused / completed ones that
+  // still ran inside the selected range (see ranInRange below).
+  const [statusFilter, setStatusFilter] = createSignal("in_range");
   // Set when an admin lands on a client route whose slug resolves to no client
   // (typo'd / renamed / removed) or the roster lookup fails. Gates the whole
   // dashboard behind a "client not found" state so a stale-cached client's
@@ -1064,10 +1066,29 @@ export default function MainDashboard() {
   // whole scope by design and cannot know a client-side filter. One rule — sum
   // the matching rows, always — rather than switching sources when a filter
   // happens to be off.
+  // ── Did a project run inside the selected range? ──────────────────────────
+  // There is no "paused on" date on the wire, and the campaign status counts are
+  // NOT date-filtered — but spend / leads / impressions ARE. A project paused or
+  // completed partway through the range still delivered before it stopped, so
+  // any in-range delivery means it ran in the range; one that stopped before the
+  // range starts has none and stays out.
+  const ranInRange = (projectId) => {
+    const row = ledgerRowOf(projectId);
+    if (!row) return false;
+    return (
+      row.spend > 0 ||
+      row.metaLeads > 0 ||
+      row.totalLeads > 0 ||
+      row.impressions > 0
+    );
+  };
+
   const matchingProjects = createMemo(() => {
     let data = statusedProjects();
 
-    if (statusFilter() !== "all") {
+    if (statusFilter() === "in_range") {
+      data = data.filter((x) => x.status === "active" || ranInRange(x.id));
+    } else if (statusFilter() !== "all") {
       data = data.filter((x) => x.status === statusFilter());
     }
 
@@ -1240,7 +1261,8 @@ export default function MainDashboard() {
     const all = statusedProjects().length;
 
     const parts = [];
-    if (statusFilter() !== "all") parts.push(`${statusFilter()} only`);
+    if (statusFilter() === "in_range") parts.push("active or ran in range");
+    else if (statusFilter() !== "all") parts.push(`${statusFilter()} only`);
     const query = searchText().trim();
     if (query) parts.push(`matching “${query}”`);
 
@@ -2101,7 +2123,7 @@ export default function MainDashboard() {
   };
 
   const handleClearFilters = () => {
-    setStatusFilter("active");
+    setStatusFilter("in_range");
     setSearchText("");
     resetSort();
     setSelectedColumns([]);
@@ -2904,6 +2926,7 @@ export default function MainDashboard() {
             value={statusFilter()}
             onChange={(e) => setStatusFilter(e.target.value)}
           >
+            <option value="in_range">Active + ran in range</option>
             <option value="all">All</option>
             <option value="active">Active Project</option>
             <option value="paused">Paused Project</option>
