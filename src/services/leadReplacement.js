@@ -169,7 +169,11 @@ export const summaryLeadBreakdown = (res) => {
 // may answer 409 needs_confirmation with fields.warnings; the caller confirms
 // and resends the same body with confirm: true.
 // 201 on success. The caller handles the documented validation failures:
-//   400 — client is on a retainer ("applies only to CPL and hybrid clients")
+//   400 — client is on a retainer
+//   400 — client is CPL ("CPL clients: record bad leads as Disqualified, not
+//         Replaced.")
+//   PATCH on a CPL batch 422s ("This replacement can only be revoked."); this
+//   frontend never PATCHes a batch, and revoke still works for CPL batches.
 //   400 — replaced_count > generated leads (message states the max allowed)
 //   403 — a tier-1 CM picked a client outside their book
 // api() throws with .status and .message already lifted off the envelope.
@@ -357,7 +361,7 @@ export const fetchProjectLeadBreakdown = async (
   );
 };
 
-// ── Client picker source (CPL / hybrid only) ─────────────────────────────────
+// ── Client picker source (hybrid only) ───────────────────────────────────────
 // The form's target_client_id is the CLIENT PK — the same id the fed-leads
 // ("Lead Feeding") form sends, and NOT the client nomen id; the two differ for
 // all but one client, and sending a nomen there resolves to the wrong client or
@@ -367,7 +371,7 @@ export const fetchProjectLeadBreakdown = async (
 // 403s campaign managers, so a tier-1 CM falls back to the CM-scoped hierarchy,
 // which serves the PK as `client_id` alongside the `client_nomen_id` it keys
 // its own rows by. Both paths therefore yield a real PK.
-const REPLACEABLE_TYPES = new Set(["cpl", "hybrid"]);
+const REPLACEABLE_TYPES = new Set(["hybrid"]);
 
 const normaliseAdminClient = (c) => ({
   id: c.id, // Client PK — what target_client_id expects
@@ -439,8 +443,9 @@ export const fetchClientRosterWithStatus = async (allowedTypes) => {
 export const fetchClientsForLeadAction = async (allowedTypes) =>
   (await fetchClientRosterWithStatus(allowedTypes)).rows;
 
-// Clients a replacement may be booked against. Only CPL and hybrid — the
-// backend 400s a retainer client, so offering one is offering a guaranteed
-// failure.
+// Clients a replacement may be booked against. Hybrid only — the backend 400s
+// a retainer client, and (since b80ac53) a CPL client too: a CPL client's bad
+// leads are recorded as Disqualified, which bills the same way for CPL since
+// the October rule. Offering either is offering a guaranteed failure.
 export const fetchReplaceableClients = async () =>
   await fetchClientsForLeadAction(REPLACEABLE_TYPES);

@@ -1542,7 +1542,12 @@ export default function MainDashboard() {
     fromDate() >= CREDIT_NOTES_FROM;
 
   // "Record Replacement" — admin + tier-1 CM only (canRecordReplacement()).
+  // Hidden on a client we KNOW is CPL: the create endpoint 400s them (their bad
+  // leads go to Record Disqualification beside it), and the form's picker
+  // leaves them out, so the button would open a form that can't pre-select
+  // this client. An unknown type still shows it — the backend is the authority.
   const [showReplacementForm, setShowReplacementForm] = createSignal(false);
+  const canReplaceViewedClient = () => viewedClientType() !== "cpl";
 
   // "Record Disqualification" — same permission, but the action is CPL-only
   // (the create endpoint 400s a hybrid or retainer client), so the button is
@@ -2426,15 +2431,17 @@ export default function MainDashboard() {
           appear without a reload. */}
       <Show when={canRecordReplacement()}>
         <div class="flex flex-wrap justify-end gap-2 mb-4">
-          <button
-            onClick={() => setShowReplacementForm(true)}
-            class="inline-flex items-center gap-2 px-4 py-2 rounded-full border border-[#AC2334]/30 bg-[#FBEEF0] text-[#AC2334] text-sm font-bold hover:bg-[#AC2334] hover:text-white transition dark:bg-red-900/30 dark:text-red-300 dark:border-red-700 dark:hover:bg-red-900/50"
-          >
-            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-            </svg>
-            Record Replacement
-          </button>
+          <Show when={canReplaceViewedClient()}>
+            <button
+              onClick={() => setShowReplacementForm(true)}
+              class="inline-flex items-center gap-2 px-4 py-2 rounded-full border border-[#AC2334]/30 bg-[#FBEEF0] text-[#AC2334] text-sm font-bold hover:bg-[#AC2334] hover:text-white transition dark:bg-red-900/30 dark:text-red-300 dark:border-red-700 dark:hover:bg-red-900/50"
+            >
+              <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+              </svg>
+              Record Replacement
+            </button>
+          </Show>
           {/* CPL-only twin — count of unbillable leads, no credit amount. */}
           <Show when={canDisqualifyViewedClient()}>
             <button

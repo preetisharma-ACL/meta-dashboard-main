@@ -17,10 +17,16 @@ import { fetchProjectsByClient } from "../../pages/admin/services/fetchProjectsB
 // canRecordReplacement() (admin + tier-1 CM) — every caller gates before
 // mounting this, and the backend 403s anyone else regardless.
 //
-// The three documented backend rejections are surfaced verbatim (the message
+// Hybrid clients only. CPL clients can no longer be replaced (backend b80ac53):
+// their bad leads are recorded as Disqualified, so the picker leaves them out
+// and says so under the field.
+//
+// The documented backend rejections are surfaced verbatim (the message
 // carries the detail — e.g. the max allowed count — and we must not paraphrase
 // it away):
-//   400 retainer client   → banner at the top of the form
+//   400 CPL or retainer client → pinned to the client field. Only reachable for
+//        a client whose type the roster doesn't report (those stay in the
+//        picker; the backend is the authority).
 //   400 replaced > generated (the typo guard) → pinned NEXT TO the count field,
 //        because that is the field the operator has to fix
 //   403 client outside a tier-1 CM's book → banner, pinned to the client field
@@ -57,8 +63,8 @@ export default function RecordReplacementModal(props) {
 
   // Errors are split by where they belong on the form, so the operator is
   // pointed at the field to fix rather than a generic banner.
-  const [formError, setFormError] = createSignal(null); // retainer / unknown
-  const [clientError, setClientError] = createSignal(null); // 403 out of book
+  const [formError, setFormError] = createSignal(null); // unknown
+  const [clientError, setClientError] = createSignal(null); // CPL/retainer, 403 out of book
   const [countError, setCountError] = createSignal(null); // replaced > generated
   const [notesError, setNotesError] = createSignal(null); // 422 note missing
   // 409 needs_confirmation: the sentences to confirm, plus the body that drew
@@ -119,9 +125,9 @@ export default function RecordReplacementModal(props) {
 
   // Opening the form from a client's dashboard pre-selects that client, so the
   // common path is two fields instead of four. Only pre-selects once the
-  // roster has loaded AND the client is actually in it — a retainer client (or
-  // one outside the caller's book) isn't offered here, and pre-filling it would
-  // hand the operator a form that can only 400.
+  // roster has loaded AND the client is actually in it — a CPL or retainer
+  // client (or one outside the caller's book) isn't offered here, and
+  // pre-filling it would hand the operator a form that can only 400.
   createEffect(() => {
     if (!props.open) return;
     const list = clients();
@@ -248,13 +254,25 @@ export default function RecordReplacementModal(props) {
     } catch (err) {
       // api() lifts `message` off the envelope and attaches the HTTP status.
       // Show the BACKEND's wording — it names the client type and the max
-      // allowed count, which is the whole value of these messages.
-      const msg = err?.message || "Could not record the replacement.";
+      // allowed count, which is the whole value of these messages. A message
+      // on the client field itself beats the envelope's generic one.
+      const clientField = fieldMessage(err?.fields?.target_client_id);
+      const msg =
+        clientField || err?.message || "Could not record the replacement.";
       const status = err?.status;
       if (err?.code === "needs_confirmation" && !confirmedPayload) {
         setPending({ warnings: warningsOf(err), payload });
       } else if (err?.code === "validation_error" && err?.fields?.notes) {
         setNotesError(fieldMessage(err.fields.notes));
+      } else if (
+        clientField ||
+        (status === 400 && /\b(cpl|retainer)\b/i.test(msg))
+      ) {
+        // The client-type rejection ("CPL clients: record bad leads as
+        // Disqualified, not Replaced.") is about the CLIENT, so it sits on
+        // that field, as-is. Checked before the count guard below, whose
+        // /replac/ would otherwise pin it to the count field.
+        setClientError(msg);
       } else if (status === 403) {
         setClientError(msg);
       } else if (status === 400 && /replac|generated|max|exceed/i.test(msg)) {
@@ -290,7 +308,7 @@ export default function RecordReplacementModal(props) {
                 Record Replacement
               </h2>
               <p class="text-sm text-[#54657E] dark:text-gray-400">
-                Credit replaced leads back to a CPL or hybrid client
+                Credit replaced leads back to a hybrid client
               </p>
             </div>
             <button
@@ -323,7 +341,7 @@ export default function RecordReplacementModal(props) {
                   placeholder={
                     clients.loading
                       ? "Loading clients…"
-                      : "Search a CPL or hybrid client…"
+                      : "Search a hybrid client…"
                   }
                   onFocus={() => setClientOpen(true)}
                   onInput={(e) => {
@@ -339,7 +357,7 @@ export default function RecordReplacementModal(props) {
                       when={filteredClients().length}
                       fallback={
                         <p class="px-3 py-3 text-sm text-[#8593A8]">
-                          No CPL or hybrid clients match.
+                          No hybrid clients match.
                         </p>
                       }
                     >
@@ -372,7 +390,7 @@ export default function RecordReplacementModal(props) {
                 </Show>
               </div>
               <p class="text-xs text-[#8593A8] mt-1">
-                Replacements apply only to CPL and hybrid clients.
+                For CPL clients, record bad leads as Disqualified.
               </p>
               <Show when={clientError()}>
                 <p
@@ -492,8 +510,8 @@ export default function RecordReplacementModal(props) {
                 />
               </div>
               <p class="text-xs text-[#8593A8] mt-1">
-                The rupee amount credited back on this client's bill. For a
-                hybrid client (from Sep 2026) it goes to their Replaced Credit Notes.
+                The rupee amount credited back on this client's bill. From
+                Sep 2026 it goes to their Replaced Credit Notes.
               </p>
             </div>
 

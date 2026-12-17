@@ -768,8 +768,18 @@ function CplProjectTable(props) {
   const anyUncovered = () => rows().some((p) => uncovered(p) > 0);
   const totalUncovered = () => rows().reduce((s, p) => s + uncovered(p), 0);
 
-  const totalQualified = () =>
-    rows().reduce((s, p) => s + Number(p.qualified || 0), 0);
+  // ── Replaced leads ─────────────────────────────────────────────────────────
+  // CPL clients can no longer be replaced (backend b80ac53): their bad leads
+  // are recorded as Disqualified. So the column only shows for a month where
+  // some project actually has replaced > 0 (older months); otherwise it would be
+  // a row of zeroes, and the formula note drops its "− replaced" term with it.
+  const replaced = (p) => Number(p.replaced || 0);
+  const anyReplaced = () => rows().some((p) => replaced(p) > 0);
+
+  // Σ of a lead count across the rows on screen, for the Total row.
+  const sumCount = (key) =>
+    rows().reduce((s, p) => s + Number(p[key] || 0), 0);
+  const totalQualified = () => sumCount("qualified");
 
   // A null charge is "not billed yet", not zero — it contributes nothing, and
   // a table where every row is null totals to "—" rather than ₹0.00, which
@@ -814,6 +824,8 @@ function CplProjectTable(props) {
   const numCell =
     "px-3 py-3 text-right tabular-nums text-gray-500 dark:text-gray-400";
   const numHead = "px-3 py-2.5 text-right font-medium";
+  const totalCell =
+    "px-3 py-3 text-right tabular-nums font-bold text-gray-900 dark:text-gray-100";
 
   return (
     <Card
@@ -825,12 +837,14 @@ function CplProjectTable(props) {
         {/* The formula has to close against the columns on screen. When a
             project delivered leads on uncovered days they are subtracted too,
             and a note that omitted them would leave the operator staring at
-            86 generated, 0 qualified and no arithmetic that reaches it. With
-            no rows it describes columns that aren't on screen, so it goes. */}
+            86 generated, 0 qualified and no arithmetic that reaches it. The
+            replaced term follows its column the same way. With no rows it
+            describes columns that aren't on screen, so it goes. */}
         <Show when={hasRows()}>
           <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
             Each project is billed at the rate in force on the day each lead
-            arrived · qualified = generated − replaced − disqualified
+            arrived · qualified = generated
+            {anyReplaced() ? " − replaced" : ""} − disqualified
             {anyUncovered() ? " − uncovered" : ""}
           </p>
         </Show>
@@ -883,7 +897,12 @@ function CplProjectTable(props) {
               <tr class="border-y border-gray-200 dark:border-gray-700 text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">
                 <th class="px-6 py-2.5 text-left font-medium">Project</th>
                 <th class={`hidden sm:table-cell ${numHead}`}>Generated</th>
-                <th class={`hidden sm:table-cell ${numHead}`}>Replaced</th>
+                {/* Only for a month with replacements in it (older months):
+                    CPL bad leads are Disqualified now, so otherwise it is a
+                    row of zeroes. */}
+                <Show when={anyReplaced()}>
+                  <th class={`hidden sm:table-cell ${numHead}`}>Replaced</th>
+                </Show>
                 <th class={`hidden md:table-cell ${numHead}`}>Disqualified</th>
                 {/* Only when there are any: on a covered month this column would
                     be a row of zeroes, and on a client's page it is always one. */}
@@ -930,9 +949,11 @@ function CplProjectTable(props) {
                     <td class={`hidden sm:table-cell ${numCell}`}>
                       {num(p.generated)}
                     </td>
-                    <td class={`hidden sm:table-cell ${numCell}`}>
-                      {num(p.replaced)}
-                    </td>
+                    <Show when={anyReplaced()}>
+                      <td class={`hidden sm:table-cell ${numCell}`}>
+                        {num(p.replaced)}
+                      </td>
+                    </Show>
                     <td class={`hidden md:table-cell ${numCell}`}>
                       {num(p.disqualified)}
                     </td>
@@ -1041,9 +1062,17 @@ function CplProjectTable(props) {
                 <td class="px-6 py-3 font-bold text-gray-900 dark:text-gray-100">
                   Total
                 </td>
-                <td class="hidden sm:table-cell" />
-                <td class="hidden sm:table-cell" />
-                <td class="hidden md:table-cell" />
+                <td class={`hidden sm:table-cell ${totalCell}`}>
+                  {num(sumCount("generated"))}
+                </td>
+                <Show when={anyReplaced()}>
+                  <td class={`hidden sm:table-cell ${totalCell}`}>
+                    {num(sumCount("replaced"))}
+                  </td>
+                </Show>
+                <td class={`hidden md:table-cell ${totalCell}`}>
+                  {num(sumCount("disqualified"))}
+                </td>
                 <Show when={anyUncovered()}>
                   <td class={`hidden md:table-cell ${numCell} font-bold text-amber-600 dark:text-amber-400`}>
                     {num(totalUncovered())}
@@ -2034,8 +2063,10 @@ export default function Billing() {
             </Show>
 
             {/* ── Lead replacement · Generated → Replaced → Billable ──
-                CPL/hybrid only (retainer has no replacement concept). The
-                statement below is already net of the credit. */}
+                CPL/hybrid only (retainer has no replacement concept). For a
+                hybrid client the statement below is already net of the
+                credit. A CPL client gets no note: CPL bad leads are recorded
+                as Disqualified now (backend b80ac53), not credited back. */}
             <Show when={showBreakdown()}>
               <LeadBreakdown
                 class="mt-4"
@@ -2055,7 +2086,9 @@ export default function Billing() {
                 note={
                   cnMode()
                     ? "Replaced leads are added to your Replaced Credit Notes, which pay your charges before your main balance."
-                    : "Replaced leads are credited back. The amounts in the statement below are already net of that credit."
+                    : iscpl()
+                      ? undefined
+                      : "Replaced leads are credited back. The amounts in the statement below are already net of that credit."
                 }
               />
             </Show>
