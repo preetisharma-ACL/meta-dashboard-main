@@ -1690,6 +1690,12 @@ export default function Billing() {
     return { ...b, billable };
   });
 
+  // CPL: the month's disqualified leads, for the Leads strip's Disqualified leg
+  // (CPL bad leads are Disqualified, not Replaced, since backend b80ac53). The
+  // same sum as the Project Charges table's Total row, so the two agree.
+  const cplDisqualified = () =>
+    cplProjects().reduce((s, p) => s + Number(p.disqualified || 0), 0);
+
   // CPL clients are billed on the plain ex-SC, ex-GST figure; everyone else on
   // the fully loaded amount. Used by both the spend card and the statement so
   // the two always agree.
@@ -2072,6 +2078,7 @@ export default function Billing() {
                 class="mt-4"
                 title={`Leads · ${monthLabel()}`}
                 breakdown={cplBreakdown()}
+                disqualified={iscpl() ? cplDisqualified() : undefined}
                 billableSub={
                   promiseMode() && cplProjects().length > 0
                     ? "qualified ÷ promise %, capped at generated"

@@ -86,9 +86,18 @@ function Leg(props) {
 //   billableSub? caption under Billable, overriding the default. CPL from Oct
 //              2026 bills qualified ÷ promise %, so Billable no longer closes
 //              the arrows and must say what it is instead.
+//   disqualified? CPL: the month's disqualified leads. When given, a
+//              Disqualified leg takes Replaced's place, and Replaced stays only
+//              if the month has replaced > 0 (older months). CPL bad leads are
+//              recorded as Disqualified since backend b80ac53, so a Replaced leg
+//              would otherwise read 0 every month. Drawn neutral, without the
+//              minus: from Oct 2026 disqualified leads within the promised rate
+//              are still billed, so it is not a straight deduction.
 export default function LeadBreakdown(props) {
   const b = () => props.breakdown || {};
   const size = () => (props.compact ? "text-xl" : "text-2xl");
+  const showDisqualified = () => props.disqualified != null;
+  const showReplaced = () => !showDisqualified() || b().replaced > 0;
 
   return (
     <div
@@ -113,34 +122,46 @@ export default function LeadBreakdown(props) {
         <div class="sm:pr-4 flex-1 min-w-0">
           <Leg label="Leads Generated" value={b().generated} size={size()} />
         </div>
-        <Show when={!props.creditNotes}>
-          <Arrow />
-        </Show>
-        <div class="sm:px-4 flex-1 min-w-0">
-          <Show
-            when={props.creditNotes}
-            fallback={
+        <Show when={showReplaced()}>
+          <Show when={!props.creditNotes}>
+            <Arrow />
+          </Show>
+          <div class="sm:px-4 flex-1 min-w-0">
+            <Show
+              when={props.creditNotes}
+              fallback={
+                <Leg
+                  label="Replaced"
+                  value={b().replaced}
+                  tone="credit"
+                  size={size()}
+                  sub={
+                    b().billedAmount != null && b().adSpend != null
+                      ? `₹${Math.round(Math.max(0, b().adSpend - b().billedAmount)).toLocaleString("en-IN")} credited`
+                      : null
+                  }
+                />
+              }
+            >
               <Leg
                 label="Replaced"
                 value={b().replaced}
-                tone="credit"
                 size={size()}
-                sub={
-                  b().billedAmount != null && b().adSpend != null
-                    ? `₹${Math.round(Math.max(0, b().adSpend - b().billedAmount)).toLocaleString("en-IN")} credited`
-                    : null
-                }
+                sub={props.creditSub ?? "added to Replaced Credit Notes"}
               />
-            }
-          >
+            </Show>
+          </div>
+        </Show>
+        <Show when={showDisqualified()}>
+          <Arrow />
+          <div class="sm:px-4 flex-1 min-w-0">
             <Leg
-              label="Replaced"
-              value={b().replaced}
+              label="Disqualified"
+              value={props.disqualified}
               size={size()}
-              sub={props.creditSub ?? "added to Replaced Credit Notes"}
             />
-          </Show>
-        </div>
+          </div>
+        </Show>
         <Show when={b().uncovered > 0}>
           <Arrow />
           <div class="sm:px-4 flex-1 min-w-0">
