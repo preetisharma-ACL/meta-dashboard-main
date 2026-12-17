@@ -2908,7 +2908,10 @@ export default function MainDashboard() {
           CPL/hybrid always (it's how they're billed); everyone else only once a
           replacement has actually been recorded. Retainer clients never see it.
           The ledger above stays on the leads GENERATED — this section is the one
-          place the deduction is explained. */}
+          place the deduction is explained.
+          A CPL client's card has no note: CPL bad leads are recorded as
+          Disqualified now (backend b80ac53), not credited back. Older CPL
+          replacements still show in the figures. Hybrid keeps its note. */}
       <Show when={showLeadBreakdown()}>
         <LeadBreakdown
           class="mb-8"
@@ -2917,7 +2920,9 @@ export default function MainDashboard() {
           note={
             onCreditNotes()
               ? "Replaced leads are added to the client's Replaced Credit Notes, which pay charges before the main balance."
-              : "Replaced leads are credited back on the client's bill. Utilisation and CPL above stay on true ad spend."
+              : viewedClientType() === "cpl"
+                ? undefined
+                : "Replaced leads are credited back on the client's bill. Utilisation and CPL above stay on true ad spend."
           }
         />
       </Show>
