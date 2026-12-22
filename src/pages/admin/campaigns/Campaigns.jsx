@@ -1,7 +1,26 @@
-import { createSignal, createMemo, onMount, For, Show } from "solid-js";
+import {
+  createSignal,
+  createMemo,
+  createEffect,
+  untrack,
+  onMount,
+  For,
+  Show,
+} from "solid-js";
 import { A } from "@solidjs/router";
-import { fetchCampaigns, resolveDateRange } from "../services/campaigns";
+import {
+  fetchCampaigns,
+  fetchAllAdminCampaignsInRange,
+  fetchAdminClientCampaignsInRange,
+  resolveDateRange,
+} from "../services/campaigns";
+import { fetchBulkCampaignInsights } from "../../../services/campaigns";
+import {
+  rangeMetricsByCampaign,
+  totalCampaignFigures,
+} from "../../../services/campaignTotals";
 import Avatar from "../../../components/common/Avatar";
+import { DateRangeFilter } from "../../../components/DateRangeFilter";
 import RowsPerPageSelect from "../../../components/common/RowsPerPageSelect";
 import CampaignStatusControl from "../../../components/CampaignStatusControl";
 import CampaignOwnershipControl from "../../../components/campaignOwnership/CampaignOwnershipControl";
@@ -28,9 +47,11 @@ const showActions = () =>
   canWriteCampaigns() || canReassignCampaigns() || canSeeOwnershipHistory();
 
 // 14 data columns, plus Actions when it's shown. Kept in one place so the
-// skeleton rows, the empty state and the footer can't drift apart from the
-// header.
+// skeleton rows and the empty state can't drift apart from the header.
 const COL_COUNT = () => (showActions() ? 15 : 14);
+// The totals footer's label spans the 8 columns before the first figure (ID …
+// Stop Date); CPL is the 9th. Move a column in the header → move it here too.
+const LABEL_COLS = 8;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 const formatDate = (iso) => {
@@ -42,9 +63,14 @@ const formatDate = (iso) => {
   });
 };
 
+// Always exactly 2 decimals: a range CPL is computed (1644.30 / 22 = 74.7409…)
+// and toLocaleString's default 3-digit maximum printed it as ₹74.741.
 const formatCPL = (val) => {
   if (val == null || val === "") return "—";
-  return `₹${parseFloat(val).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`;
+  return `₹${parseFloat(val).toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 };
 
 const STATUS_COLORS = {
@@ -64,6 +90,93 @@ const DATE_OPTIONS = [
 ];
 
 const DEFAULT_PAGE_SIZE = 20;
+
+// "2026-12-01" → "01 Dec 2026", read as a LOCAL date (a bare ISO date parses as
+// UTC midnight, which is the previous day west of Greenwich).
+const formatYMD = (ymd) =>
+  new Date(`${ymd}T00:00:00`).toLocaleDateString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+
+// ─── Range figures: fetched on demand, cached per window ─────────────────────
+// Re-scoping every one of ~6.5k campaigns on each pick took about a minute
+// (~14 bulk-insights calls plus a full /campaigns/ sweep with premium computed
+// for the window) BEFORE any row showed. The page on screen now goes first:
+//
+//   • the rows on the current page → bulk insights for just those ids, and
+//     premium/extra_leads through /campaigns/?client_nomen_id=…&start_date
+//     &end_date for just their clients — so the rows fill in quickly;
+//   • then every other matching row, which the footer totals (and a sort by
+//     a figure column) need: the rest of the ids in bulk calls, and premium
+//     per client when the matches span few clients, else one full sweep.
+//
+// What has been fetched for a window is kept for RANGE_TTL, so paging back,
+// re-picking the range or returning to the page doesn't refetch it.
+const BULK_CHUNK = 500; // bulk-insights cap on campaign_ids per call
+const BULK_PARALLEL = 6;
+const PER_CLIENT_MAX = 40; // more clients than this → one full sweep instead
+const PER_CLIENT_PARALLEL = 8;
+const RANGE_TTL = 5 * 60 * 1000;
+const RANGE_CACHE_MAX = 6;
+
+// windowKey "from|to" → what has been fetched for that window. Plain mutable
+// objects; the page bumps a version signal whenever one changes.
+const rangeCache = new Map();
+// Set for the rest of the session once /campaigns/ is seen to ignore
+// client_nomen_id: every later window goes straight to the one sweep instead
+// of paying for a round of unscoped per-client reads first.
+let perClientUnsupported = false;
+const rangeStoreFor = (from, to) => {
+  const key = `${from}|${to}`;
+  let s = rangeCache.get(key);
+  if (!s || Date.now() - s.at > RANGE_TTL) {
+    s = {
+      at: Date.now(),
+      insightRows: [], // bulk-insights rows, every fetched id's
+      insightIds: new Set(), // ids whose bulk rows are in
+      rangeById: new Map(), // id → range-scoped /campaigns/ row
+      nomens: new Set(), // client nomens whose range read is in
+      all: false, // the full range sweep is in
+      pendingIds: new Set(),
+      pendingNomens: new Set(),
+      pendingAll: false,
+      inflight: 0,
+      failed: false,
+    };
+    rangeCache.delete(key);
+    rangeCache.set(key, s);
+    while (rangeCache.size > RANGE_CACHE_MAX)
+      rangeCache.delete(rangeCache.keys().next().value);
+  }
+  return s;
+};
+
+// Premium / extra_leads for a row are in once its client's range read (or the
+// full sweep) has landed. A row with no client nomen needs the full sweep.
+const premiumCovered = (s, c) =>
+  s.all || (c.client_nomen != null && s.nomens.has(String(c.client_nomen)));
+
+// Run async jobs with at most n in flight.
+const runPool = async (jobs, n) => {
+  let next = 0;
+  const worker = async () => {
+    while (next < jobs.length) await jobs[next++]();
+  };
+  await Promise.all(Array.from({ length: Math.min(n, jobs.length) }, worker));
+};
+
+// The fed-lead contract of the bulk endpoint differs for admin (see
+// rangeMetricsByCampaign). Read from the same auth blob ProjectDetails' isAdmin
+// reads, so the two pages can't apply different rules to the same rows.
+const isAdminLogin = () => {
+  try {
+    return JSON.parse(localStorage.getItem("auth") || "{}")?.role === "admin";
+  } catch {
+    return false;
+  }
+};
 
 // ─── SearchableSelect ─────────────────────────────────────────────────────────
 function SearchableSelect(props) {
@@ -168,6 +281,9 @@ export default function Campaigns() {
   const [allCampaigns, setAllCampaigns] = createSignal([]);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal(null);
+  // False while later pages are still streaming in (see loadAll): a total over
+  // a half-loaded list would be a wrong number, so the footer waits for it.
+  const [listComplete, setListComplete] = createSignal(false);
 
   // Campaign Name column is drag-resizable from its right-edge divider so
   // long names can be read in full; width is remembered per browser.
@@ -236,7 +352,37 @@ export default function Campaigns() {
   // Filters
   const [search, setSearch] = createSignal("");
   const [statusFilter, setStatusFilter] = createSignal("all");
-  const [startDatePreset, setStartDatePreset] = createSignal("all"); // dropdown value
+  // Campaign START-date preset (dropdown). Narrows which campaigns are listed;
+  // independent of the reporting window below, which only re-scopes figures.
+  const [startDatePreset, setStartDatePreset] = createSignal("all");
+  // Reporting window (YYYY-MM-DD, inclusive) from the shared DateRangeFilter —
+  // the same calendar as the dashboard / project details. No range → every
+  // figure is the lifetime value off the /campaigns/ row. A range → Spend,
+  // Leads, CPL and the premium columns are all re-scoped to it (rangeMetrics).
+  // It does NOT hide rows: a campaign idle in the window shows ₹0 / 0.
+  const [rangeFrom, setRangeFrom] = createSignal("");
+  const [rangeTo, setRangeTo] = createSignal("");
+  const rangeOn = () => !!(rangeFrom() && rangeTo());
+
+  // The window's store (rangeStoreFor) — null with no range. The store is a
+  // plain object, so two version signals stand in for its reactivity:
+  //   data   — rows landed (figures can change)
+  //   status — a request started / finished / failed, or Retry was pressed
+  const rangeStore = createMemo(() =>
+    rangeOn() ? rangeStoreFor(rangeFrom(), rangeTo()) : null,
+  );
+  const [rangeDataV, setRangeDataV] = createSignal(0);
+  const [rangeStatusV, setRangeStatusV] = createSignal(0);
+  const bumpData = () => setRangeDataV((v) => v + 1);
+  const bumpStatus = () => setRangeStatusV((v) => v + 1);
+  const rangeLoading = () => {
+    rangeStatusV();
+    return (rangeStore()?.inflight ?? 0) > 0;
+  };
+  const rangeFailed = () => {
+    rangeStatusV();
+    return !!rangeStore()?.failed;
+  };
   const [adAccountFilter, setAdAccountFilter] = createSignal("all");
   const [clientNomenFilter, setClientNomenFilter] = createSignal("all");
   const [allAdAccountOptions, setAllAdAccountOptions] = createSignal([]);
@@ -304,6 +450,7 @@ export default function Campaigns() {
     try {
       setError(null);
       setLoading(true);
+      setListComplete(false);
 
       const first = await fetchCampaigns({ page: 1, pageSize: 1000 });
       const firstRaw = rawRows(first);
@@ -338,12 +485,165 @@ export default function Campaigns() {
         setError("Failed to load campaigns. Please try again.");
     } finally {
       setLoading(false);
+      setListComplete(true);
     }
   };
 
   onMount(() => {
     loadAll();
   });
+
+  // ── Range figures ─────────────────────────────────────────────────────────
+  // Two reads per window, as on ProjectDetails:
+  //   • bulk insights → raw spend + leads per campaign (unscoped: clientNomen
+  //     null, so a stale selectedClientNomen can't zero out other clients)
+  //   • /campaigns/?start_date&end_date → premium_metrics + extra_leads
+  // Both go only to the rows that need them (see rangeNeed below); what has
+  // landed lives in the window's store and is folded here.
+  //
+  // Map<String(id), { spend, leads, cpl, pm }> over every id whose bulk rows
+  // are in. A row is SHOWN only once its premium read is in too (metricsOf).
+  const rangeMetrics = createMemo(() => {
+    rangeDataV();
+    const s = rangeStore();
+    if (!s) return null;
+    return rangeMetricsByCampaign(
+      [...s.insightIds],
+      s.insightRows,
+      [...s.rangeById.values()],
+      { from: rangeFrom(), to: rangeTo(), admin: isAdminLogin() },
+    );
+  });
+  const rangeEntry = (c) => rangeMetrics()?.get(String(c.id)) ?? null;
+
+  // The figures a row shows: lifetime off the row itself with no range; the
+  // window's figures with one; null while those are loading or failed.
+  const metricsOf = (c) => {
+    if (!rangeOn()) {
+      return {
+        spend: c.spend,
+        leads: c.leads_count ?? 0,
+        cpl: c.cpl,
+        pm: c.premium_metrics,
+      };
+    }
+    const e = rangeEntry(c);
+    return e && premiumCovered(rangeStore(), c) ? e : null;
+  };
+
+  const failRange = (s, err) => {
+    console.error("Failed to load range figures:", err);
+    s.failed = true;
+  };
+
+  // Bulk insights for these ids, 500 a call, BULK_PARALLEL at a time. Every
+  // call is counted in-flight up front so the loading state can't flicker off
+  // between two calls.
+  const fetchInsightsFor = (s, ids, from, to) => {
+    for (const id of ids) s.pendingIds.add(String(id));
+    const chunks = [];
+    for (let i = 0; i < ids.length; i += BULK_CHUNK)
+      chunks.push(ids.slice(i, i + BULK_CHUNK));
+    s.inflight += chunks.length;
+    bumpStatus();
+    runPool(
+      chunks.map((chunk) => () =>
+        fetchBulkCampaignInsights(chunk, {
+          startDate: from,
+          endDate: to,
+          clientNomen: null,
+        })
+          .then((r) => {
+            for (const row of r?.data || []) s.insightRows.push(row);
+            for (const id of chunk) s.insightIds.add(String(id));
+            bumpData();
+          })
+          .catch((err) => failRange(s, err))
+          .finally(() => {
+            for (const id of chunk) s.pendingIds.delete(String(id));
+            s.inflight--;
+            bumpStatus();
+          }),
+      ),
+      BULK_PARALLEL,
+    );
+  };
+
+  // Premium for a few clients: one small /campaigns/ read each. If the server
+  // turns out not to honour client_nomen_id, switch this window to the sweep.
+  const fetchPremiumForNomens = (s, nomens, from, to) => {
+    for (const n of nomens) s.pendingNomens.add(n);
+    s.inflight += nomens.length;
+    bumpStatus();
+    runPool(
+      nomens.map((n) => () =>
+        fetchAdminClientCampaignsInRange({
+          startDate: from,
+          endDate: to,
+          clientNomenId: n,
+        })
+          .then((rows) => {
+            for (const c of rows)
+              if (c?.id != null) s.rangeById.set(String(c.id), c);
+            s.nomens.add(n);
+            bumpData();
+          })
+          .catch((err) => {
+            if (err?.unscoped) perClientUnsupported = true;
+            else failRange(s, err);
+          })
+          .finally(() => {
+            s.pendingNomens.delete(n);
+            s.inflight--;
+            bumpStatus();
+          }),
+      ),
+      PER_CLIENT_PARALLEL,
+    );
+  };
+
+  // Premium for everything: the full range sweep (only when ranking by a
+  // figure that needs it, or too many clients are on screen).
+  const fetchPremiumAll = (s, from, to) => {
+    s.pendingAll = true;
+    s.inflight++;
+    bumpStatus();
+    fetchAllAdminCampaignsInRange({ startDate: from, endDate: to })
+      .then((rows) => {
+        for (const c of rows) if (c?.id != null) s.rangeById.set(String(c.id), c);
+        s.all = true;
+        bumpData();
+      })
+      .catch((err) => failRange(s, err))
+      .finally(() => {
+        s.pendingAll = false;
+        s.inflight--;
+        bumpStatus();
+      });
+  };
+
+  const retryRange = () => {
+    const s = rangeStore();
+    if (!s) return;
+    s.failed = false;
+    bumpStatus();
+  };
+
+  // What a figure cell shows when its range figures aren't in: a pulse while
+  // loading, "—" if the load failed.
+  const pendingMark = () =>
+    rangeLoading() ? (
+      <span class="inline-block h-3 w-12 rounded bg-gray-200 dark:bg-gray-700 animate-pulse align-middle" />
+    ) : (
+      <span class="text-gray-400">—</span>
+    );
+
+  const rangeLabel = () => {
+    if (!rangeOn()) return "";
+    return rangeFrom() === rangeTo()
+      ? formatYMD(rangeFrom())
+      : `${formatYMD(rangeFrom())} → ${formatYMD(rangeTo())}`;
+  };
 
   // Reflect a confirmed pause/resume on the row without a full refetch.
   const applyStatusChange = (id, newStatus) =>
@@ -393,6 +693,8 @@ export default function Campaigns() {
     setSearch("");
     setStatusFilter("all");
     setStartDatePreset("all");
+    setRangeFrom("");
+    setRangeTo("");
     setAdAccountFilter("all");
     setClientNomenFilter("all");
     setPage(1);
@@ -404,6 +706,7 @@ export default function Campaigns() {
         search(),
         statusFilter() !== "all" ? statusFilter() : "",
         startDatePreset() !== "all" ? startDatePreset() : "",
+        rangeOn() ? "range" : "",
         adAccountFilter() !== "all" ? adAccountFilter() : "",
         clientNomenFilter() !== "all" ? clientNomenFilter() : "",
       ].filter(Boolean).length,
@@ -437,26 +740,38 @@ export default function Campaigns() {
     "premium_spend",
   ]);
 
+  // Figures sort on what the row SHOWS (lifetime, or the range's), so a sort
+  // by Spend under "Last 7 days" ranks by last week's spend.
+  //
+  // Under a range, raw spend needs only the bulk rows, so it ranks off the
+  // bulk entry without waiting for every client's premium read. Leads (and so
+  // CPL) need premium too for an admin — the fed leads come from extra_leads —
+  // but not for anyone else.
+  const rawFig = (c) => (rangeOn() ? rangeEntry(c) : metricsOf(c));
+  const leadsFig = (c) =>
+    rangeOn() && !isAdminLogin() ? rangeEntry(c) : metricsOf(c);
   const sortValue = (c, key) => {
     switch (key) {
       case "premium_cpl":
-        return parseFloat(c.premium_metrics?.cpl);
+        return parseFloat(metricsOf(c)?.pm?.cpl);
       case "premium_spend":
-        return parseFloat(c.premium_metrics?.spend);
+        return parseFloat(metricsOf(c)?.pm?.spend);
       case "id":
         return Number(c.id);
       case "cpl":
-        return parseFloat(c.cpl);
+        return parseFloat(leadsFig(c)?.cpl);
       case "spend":
-        return parseFloat(c.spend);
+        return parseFloat(rawFig(c)?.spend);
       case "leads_count":
-        return Number(c.leads_count);
+        return Number(leadsFig(c)?.leads);
       default:
         return c[key];
     }
   };
 
-  const filtered = createMemo(() => {
+  // The rows the filters keep, unsorted — kept apart from the sort so that
+  // "every matching row" (rangeNeed) never depends on range figures.
+  const matching = createMemo(() => {
     const q = search().trim().toLowerCase();
     const status = statusFilter();
     const preset = startDatePreset();
@@ -465,7 +780,7 @@ export default function Campaigns() {
     const adId = adAccountFilter();
     const nomen = clientNomenFilter();
 
-    let rows = allCampaigns().filter((c) => {
+    return allCampaigns().filter((c) => {
       if (q) {
         const hay = `${c.id ?? ""} ${c.name ?? ""} ${c.project_name ?? ""} ${c.client_nomen_name ?? ""} ${c.ad_account_name ?? ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -479,10 +794,12 @@ export default function Campaigns() {
       if (nomen && nomen !== "all" && c.client_nomen !== nomen) return false;
       return true;
     });
+  });
 
+  const filtered = createMemo(() => {
     const key = sortKey();
     const dir = sortDir() === "asc" ? 1 : -1;
-    rows = [...rows].sort((a, b) => {
+    return [...matching()].sort((a, b) => {
       let av = sortValue(a, key);
       let bv = sortValue(b, key);
       if (NUMERIC_KEYS.has(key)) {
@@ -492,8 +809,6 @@ export default function Campaigns() {
       }
       return String(av ?? "").localeCompare(String(bv ?? "")) * dir;
     });
-
-    return rows;
   });
 
   const total = createMemo(() => filtered().length);
@@ -505,6 +820,132 @@ export default function Campaigns() {
     const start = (p - 1) * pageSize();
     return filtered().slice(start, start + pageSize());
   });
+
+  // ── Which rows need range figures right now ────────────────────────────────
+  // Every matching row — the footer totals add them all up — but the page on
+  // screen is asked for first so its rows don't queue behind thousands.
+  const rangeNeed = createMemo(() =>
+    rangeOn() ? { page: campaigns(), all: matching() } : null,
+  );
+
+  // Fetch whatever the needed rows are missing. Re-runs when the need changes
+  // (page, filter, window) and whenever a request lands; the store's pending
+  // sets keep a row from being asked for twice.
+  createEffect(() => {
+    const need = rangeNeed();
+    const s = rangeStore();
+    rangeDataV();
+    rangeStatusV();
+    if (!need || !s || s.failed) return;
+    const from = rangeFrom();
+    const to = rangeTo();
+
+    untrack(() => {
+      // Bulk insights: the page's missing ids in their own call(s), then the
+      // rest (the page's are pending by then, so they aren't asked twice).
+      const missingIds = (rows) => {
+        const out = [];
+        for (const c of rows) {
+          if (c.id == null) continue;
+          const k = String(c.id);
+          if (!s.insightIds.has(k) && !s.pendingIds.has(k)) out.push(c.id);
+        }
+        return out;
+      };
+      const pageIds = missingIds(need.page);
+      if (pageIds.length) fetchInsightsFor(s, pageIds, from, to);
+      const restIds = missingIds(need.all);
+      if (restIds.length) fetchInsightsFor(s, restIds, from, to);
+
+      // Premium / extra_leads.
+      if (s.all) return;
+      const uncovered = (rows) => {
+        const nomens = new Set();
+        let nomenless = false;
+        for (const c of rows) {
+          if (premiumCovered(s, c)) continue;
+          if (c.client_nomen == null) nomenless = true;
+          else nomens.add(String(c.client_nomen));
+        }
+        return { nomens, nomenless };
+      };
+      const all = uncovered(need.all);
+      if (!all.nomenless && all.nomens.size === 0) return;
+      const pageNeed = uncovered(need.page);
+      // The page's clients first, so their rows fill in before the others.
+      const freshNomens = (nomens) =>
+        [...nomens]
+          .filter((n) => !s.pendingNomens.has(n))
+          .sort((a, b) => pageNeed.nomens.has(b) - pageNeed.nomens.has(a));
+
+      // Few clients across every match → one small read each covers it all.
+      // Not once a sweep is running, though: it covers them already, and
+      // starting per-client reads as the uncovered count drops under the cap
+      // would fetch most of it twice.
+      if (
+        !s.pendingAll &&
+        !perClientUnsupported &&
+        !all.nomenless &&
+        all.nomens.size <= PER_CLIENT_MAX
+      ) {
+        const fresh = freshNomens(all.nomens);
+        if (fresh.length) fetchPremiumForNomens(s, fresh, from, to);
+        return;
+      }
+      // Too many: one full sweep for the totals. The page's own clients still
+      // get their small reads so its rows don't wait on the sweep.
+      if (!s.pendingAll) fetchPremiumAll(s, from, to);
+      if (!perClientUnsupported && pageNeed.nomens.size <= PER_CLIENT_MAX) {
+        const fresh = freshNomens(pageNeed.nomens);
+        if (fresh.length) fetchPremiumForNomens(s, fresh, from, to);
+      }
+    });
+  });
+
+  // ── Footer totals ─────────────────────────────────────────────────────────
+  // Over EVERY matching campaign (all pages), summing what the rows show —
+  // lifetime, or the window's. Null until every one of those figures is in
+  // (and the list itself has finished loading): a total over part of the rows
+  // would be a believable wrong number.
+  const footerTotals = createMemo(() => {
+    if (!listComplete()) return null;
+    const figs = [];
+    for (const c of matching()) {
+      const m = metricsOf(c);
+      if (!m) return null;
+      figs.push(m);
+    }
+    return totalCampaignFigures(figs);
+  });
+
+  // A footer figure: the total once every row's figure is in; a pulse while
+  // they load; "—" if the range load failed.
+  const totalCell = (render) => {
+    const t = footerTotals();
+    if (t) return render(t);
+    if (rangeOn() && rangeFailed())
+      return <span class="text-gray-400">—</span>;
+    return (
+      <span
+        class="inline-block h-3 w-14 rounded bg-purple-200 dark:bg-gray-600 animate-pulse align-middle"
+        title="Adding up every matching campaign…"
+      />
+    );
+  };
+  // Says when some campaigns carry no premium spend, so a premium total
+  // smaller than expected isn't read as a broken sum.
+  const premiumTitle = () => {
+    const t = footerTotals();
+    if (!t) return undefined;
+    const unpriced = total() - t.priced;
+    return unpriced > 0
+      ? `${unpriced} of ${total()} campaigns have no premium spend (retainer or not priced) and add nothing here`
+      : undefined;
+  };
+
+  // Some row on the page is still waiting for its window figures.
+  const pageLoading = () =>
+    rangeOn() && rangeLoading() && campaigns().some((c) => !metricsOf(c));
 
   // ─── Render ───────────────────────────────────────────────────────────────
   return (
@@ -537,6 +978,17 @@ export default function Campaigns() {
           </h1>
           <p class="pl-[46px] text-sm text-gray-500 dark:text-gray-400 mt-0.5">
             {total()} matching campaigns
+            {" · "}
+            <Show when={rangeOn()} fallback={<>lifetime figures</>}>
+              <span class="text-purple-600 dark:text-purple-400">
+                spend, leads &amp; CPL for {rangeLabel()}
+              </span>
+              {/* Only while the PAGE is waiting; the totals' longer load
+                  shows in the footer itself. */}
+              <Show when={pageLoading()}>
+                <span class="animate-pulse"> · loading…</span>
+              </Show>
+            </Show>
           </p>
         </div>
         <Show when={activeFilterCount() > 0}>
@@ -607,12 +1059,12 @@ export default function Campaigns() {
           <option value="completed">Completed</option>
         </select>
 
-        {/* Start Date — preset dropdown, resolves to started_after/started_before */}
+        {/* Start Date — preset dropdown; narrows the list to campaigns that
+            STARTED in that period */}
         <select
           value={startDatePreset()}
-          onChange={(e) =>
-            applyFilter(setStartDatePreset, e.target.value, "startDatePreset")
-          }
+          onChange={(e) => applyFilter(setStartDatePreset, e.target.value)}
+          title="Filter by campaign start date"
           class="px-3 py-2 text-sm rounded-lg border border-gray-200 dark:border-gray-700
                  bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300
                  focus:outline-none focus:ring-2 focus:ring-purple-400 cursor-pointer"
@@ -622,6 +1074,16 @@ export default function Campaigns() {
             {(o) => <option value={o.value}>{o.label}</option>}
           </For>
         </select>
+
+        {/* Reporting window — the shared calendar (presets + custom range)
+            used on the dashboard and project details. Re-scopes Spend, Leads,
+            CPL and the premium columns; it does not hide campaigns. */}
+        <DateRangeFilter
+          fromDate={rangeFrom}
+          toDate={rangeTo}
+          setFromDate={(v) => applyFilter(setRangeFrom, v)}
+          setToDate={(v) => applyFilter(setRangeTo, v)}
+        />
 
         {/* Ad Account */}
         <SearchableSelect
@@ -666,6 +1128,25 @@ export default function Campaigns() {
             />
           </svg>
           {error()}
+        </div>
+      </Show>
+
+      {/* Range figures failed — cells read "—" until a retry succeeds */}
+      <Show when={rangeOn() && rangeFailed()}>
+        <div
+          class="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800
+                    rounded-xl p-4 mb-4 text-sm text-red-600 dark:text-red-400 flex items-center gap-3"
+        >
+          <span class="flex-1">
+            Couldn't load spend, leads and CPL for this date range.
+          </span>
+          <button
+            onClick={retryRange}
+            class="px-3 py-1 text-sm rounded-lg border border-red-300 dark:border-red-700
+                   hover:bg-red-100 dark:hover:bg-red-900/40 transition-colors"
+          >
+            Retry
+          </button>
         </div>
       </Show>
 
@@ -816,7 +1297,10 @@ export default function Campaigns() {
             <tbody>
               <For each={campaigns()}>
                 {(c, i) => {
-                  const pm = c.premium_metrics;
+                  // Lifetime or range figures; while a range is loading (or
+                  // failed) every figure cell shows the pending mark instead.
+                  const m = () => metricsOf(c);
+                  const fig = (render) => (m() ? render(m()) : pendingMark());
                   return (
                     <tr
                       class={`border-b border-gray-100 dark:border-gray-800 transition-colors
@@ -868,36 +1352,37 @@ export default function Campaigns() {
                         {formatDate(c.stop_date)}
                       </td>
                       <td class="p-3 text-right text-gray-700 dark:text-gray-300 font-medium whitespace-nowrap">
-                        {formatCPL(c.cpl)}
+                        {fig((x) => formatCPL(x.cpl))}
                       </td>
                       <td class="p-3 text-right font-medium whitespace-nowrap">
                         <span class="text-purple-600 dark:text-purple-400">
-                          {formatCPL(pm?.cpl)}
+                          {fig((x) => formatCPL(x.pm?.cpl))}
                         </span>
                       </td>
                       <td class="p-3 text-center whitespace-nowrap">
-                        <Show
-                          when={pm?.markup_rule?.label}
-                          fallback={<span class="text-gray-400">—</span>}
-                        >
-                          <span
-                            class="inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold
-                                       bg-purple-100 text-purple-700 ring-1 ring-purple-300"
-                          >
-                            {pm.markup_rule.label}
-                          </span>
-                        </Show>
+                        {fig((x) =>
+                          x.pm?.markup_rule?.label ? (
+                            <span
+                              class="inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold
+                                         bg-purple-100 text-purple-700 ring-1 ring-purple-300"
+                            >
+                              {x.pm.markup_rule.label}
+                            </span>
+                          ) : (
+                            <span class="text-gray-400">—</span>
+                          ),
+                        )}
                       </td>
                       <td class="p-3 text-right text-gray-700 dark:text-gray-300 font-medium whitespace-nowrap">
-                        {formatCPL(c.spend)}
+                        {fig((x) => formatCPL(x.spend))}
                       </td>
                       <td class="p-3 text-right font-medium whitespace-nowrap">
                         <span class="text-purple-600 dark:text-purple-400">
-                          {formatCPL(pm?.spend)}
+                          {fig((x) => formatCPL(x.pm?.spend))}
                         </span>
                       </td>
                       <td class="p-3 text-right text-gray-700 dark:text-gray-300 whitespace-nowrap">
-                        {c.leads_count ?? 0}
+                        {fig((x) => x.leads ?? 0)}
                       </td>
                       <Show when={showActions()}>
                         <td
@@ -970,15 +1455,49 @@ export default function Campaigns() {
             </tbody>
           </Show>
 
-          <tfoot>
-            <tr class="border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/60">
+          {/* Totals over every matching campaign (all pages), pinned to the
+              bottom of the scroll box like the header is to the top. */}
+          <tfoot class="sticky bottom-0 z-30 bg-purple-50 dark:bg-gray-800">
+            <tr class="bg-purple-50 dark:bg-gray-800 font-semibold shadow-[0_-1px_0_0_rgb(216,180,254)] dark:shadow-[0_-1px_0_0_rgb(75,85,99)]">
               <td
-                colspan={COL_COUNT()}
-                class="px-4 py-2.5 text-xs text-gray-500 dark:text-gray-400"
+                colspan={LABEL_COLS}
+                class="p-3 text-left whitespace-nowrap"
               >
-                {campaigns().length} campaign
-                {campaigns().length !== 1 ? "s" : ""}
+                <span class="px-2.5 py-1 bg-purple-600 text-white rounded-md text-xs font-bold tracking-wide">
+                  TOTAL
+                </span>
+                <span class="ml-2 text-xs font-medium text-gray-500 dark:text-gray-400">
+                  {total()} campaign{total() !== 1 ? "s" : ""}
+                  {totalPages() > 1 ? " · all pages" : ""}
+                  {" · "}
+                  {rangeOn() ? rangeLabel() : "lifetime"}
+                </span>
               </td>
+              <td class="p-3 text-right whitespace-nowrap text-gray-800 dark:text-gray-200">
+                {totalCell((t) => formatCPL(t.cpl))}
+              </td>
+              <td
+                class="p-3 text-right whitespace-nowrap text-purple-700 dark:text-purple-300"
+                title={premiumTitle()}
+              >
+                {totalCell((t) => formatCPL(t.premiumCpl))}
+              </td>
+              <td class="p-3" />
+              <td class="p-3 text-right whitespace-nowrap text-gray-800 dark:text-gray-200">
+                {totalCell((t) => formatCPL(t.spend))}
+              </td>
+              <td
+                class="p-3 text-right whitespace-nowrap text-purple-700 dark:text-purple-300"
+                title={premiumTitle()}
+              >
+                {totalCell((t) => formatCPL(t.premiumSpend))}
+              </td>
+              <td class="p-3 text-right whitespace-nowrap text-gray-800 dark:text-gray-200">
+                {totalCell((t) => t.leads.toLocaleString("en-IN"))}
+              </td>
+              <Show when={showActions()}>
+                <td class="p-3 sticky right-0 z-10 bg-purple-50 dark:bg-gray-800 shadow-[-6px_0_8px_-6px_rgba(0,0,0,0.18)]" />
+              </Show>
             </tr>
           </tfoot>
         </table>

@@ -66,3 +66,102 @@ export const cplFrom = (spend, leads) => {
   const l = toNumber(leads);
   return l > 0 ? toNumber(spend) / l : 0;
 };
+
+// Per-campaign Spend / Leads / CPL / premium over one date window — the admin
+// Campaigns list when a range is picked. Same rules as ProjectDetails:
+//
+//   • spend  = Σ rawSpendOf over the campaign's insight rows in [from, to]
+//   • leads  = Σ leads over those rows, with the role's fed-lead contract:
+//       admin → rows are Meta delivery only; fed leads come back on standalone
+//               is_manual rows, which are DROPPED, and the range-scoped
+//               /campaigns/ row's extra_leads is added instead;
+//       other → inclusive; every row (is_manual too) counts, nothing added.
+//   • cpl    = spend ÷ leads, or null when there are no leads (shown as "—")
+//   • pm     = the range-scoped /campaigns/ row's premium_metrics, as served
+//
+// ids         every campaign on screen (a campaign with no rows gets zeros)
+// insightRows bulk-insights rows; filtered to [from, to] again here so an
+//             endpoint that ignored the window can't leak lifetime figures
+// rangeRows   /campaigns/?start_date&end_date rows (premium_metrics, extra_leads)
+// Returns Map<String(id), { spend, leads, cpl, pm }>.
+export const rangeMetricsByCampaign = (
+  ids,
+  insightRows,
+  rangeRows,
+  { from, to, admin },
+) => {
+  const sums = new Map();
+  for (const row of insightRows || []) {
+    if (!row || row.campaign_id == null) continue;
+    if (admin && row.is_manual) continue;
+    const day = String(row.date ?? "").slice(0, 10);
+    if (day && (day < from || day > to)) continue;
+    const key = String(row.campaign_id);
+    const cur = sums.get(key) || { spend: 0, leads: 0 };
+    cur.spend += rawSpendOf(row);
+    cur.leads += toNumber(row.leads);
+    sums.set(key, cur);
+  }
+
+  const byId = new Map();
+  for (const c of rangeRows || []) if (c?.id != null) byId.set(String(c.id), c);
+
+  const out = new Map();
+  for (const id of ids || []) {
+    const key = String(id);
+    const s = sums.get(key) || { spend: 0, leads: 0 };
+    const rc = byId.get(key);
+    const leads = s.leads + (admin ? toNumber(rc?.extra_leads) : 0);
+    out.set(key, {
+      spend: s.spend,
+      leads,
+      cpl: leads > 0 ? cplFrom(s.spend, leads) : null,
+      pm: rc?.premium_metrics ?? null,
+    });
+  }
+  return out;
+};
+
+// Footer totals for the admin Campaigns list: a sum of the figures the rows
+// SHOW (lifetime, or one window's from rangeMetricsByCampaign), one per row.
+//
+//   • spend / leads  = Σ over every row
+//   • cpl            = Σ spend ÷ Σ leads, null when there are no leads
+//   • premiumSpend   = Σ pm.spend over rows that have one, null when none do
+//                      — a retainer campaign has no premium spend, and adding
+//                      its absence as ₹0 would still be right, but a total
+//                      over NO priced row is "—", not ₹0.00
+//   • premiumCpl     = Σ pm.spend ÷ Σ pm.leads_count over rows with both (the
+//                      ProjectDetails footer rule), never the mean of pm.cpl
+//   • priced         = how many rows carried a premium spend
+//
+// figs  [{ spend, leads, pm }] — money may be strings; absent is zero.
+export const totalCampaignFigures = (figs) => {
+  let spend = 0;
+  let leads = 0;
+  let premiumSpend = 0;
+  let priced = 0;
+  let pcplSpend = 0;
+  let pcplLeads = 0;
+  for (const f of figs || []) {
+    if (!f) continue;
+    spend += toNumber(f.spend);
+    leads += toNumber(f.leads);
+    const pm = f.pm;
+    if (pm?.spend == null || pm.spend === "") continue;
+    premiumSpend += toNumber(pm.spend);
+    priced++;
+    if (pm.leads_count != null && pm.leads_count !== "") {
+      pcplSpend += toNumber(pm.spend);
+      pcplLeads += toNumber(pm.leads_count);
+    }
+  }
+  return {
+    spend,
+    leads,
+    cpl: leads > 0 ? cplFrom(spend, leads) : null,
+    premiumSpend: priced > 0 ? premiumSpend : null,
+    premiumCpl: pcplLeads > 0 ? pcplSpend / pcplLeads : null,
+    priced,
+  };
+};
