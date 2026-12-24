@@ -843,7 +843,7 @@ export default function DailyReports() {
       : "All Dates";
   const exportColumns = () => {
     const cols = ["Date", "Project"];
-    if (showRaw()) cols.push("Meta Leads", "Fed Leads");
+    if (showRaw()) cols.push("Meta Leads", "Additional Leads");
     cols.push(leadsColLabel());
     if (showReplacement()) cols.push("Replaced", billableColLabel());
     if (showRaw()) cols.push("Raw CPL");
@@ -1222,7 +1222,7 @@ export default function DailyReports() {
                   Include raw spend / CPL
                   <span class="text-gray-400 dark:text-gray-500">
                     {" "}
-                    — internal, with the Meta / Fed lead split (off =
+                    — internal, with the Meta / Additional lead split (off =
                     client-facing)
                   </span>
                 </span>
@@ -1309,10 +1309,10 @@ export default function DailyReports() {
               <tr class="[&_th]:text-center [&_th:first-child]:text-left text-gray-700 dark:text-gray-200 [&_th]:whitespace-nowrap [&_th]:font-semibold">
                 <th class="p-3 pl-4">Date</th>
                 <th class="p-3">Project</th>
-                {/* Meta / Fed split — internal, same gate as raw CPL / spend */}
+                {/* Meta / Additional split — internal, same gate as raw CPL / spend */}
                 <Show when={showRaw()}>
                   <th class="p-3">Meta Leads</th>
-                  <th class="p-3">Fed Leads</th>
+                  <th class="p-3">Additional Leads</th>
                 </Show>
                 <th class="p-3">{leadsColLabel()}</th>
                 {/* Total → Replaced → Billable reads left to right */}
@@ -1440,7 +1440,7 @@ export default function DailyReports() {
                           </span>
                         </td>
 
-                        {/* Meta / Fed split — internal */}
+                        {/* Meta / Additional split — internal */}
                         <Show when={showRaw()}>
                           <td class="p-3 font-bold text-gray-800 dark:text-gray-100">
                             {count(row.metaLeads)}
@@ -1966,7 +1966,7 @@ export default function DailyReports() {
                       Meta Leads
                     </th>
                     <th class="px-4 py-3 text-center text-white text-md  uppercase font-semibold border-r border-white/10">
-                      Fed Leads
+                      Additional Leads
                     </th>
                   </Show>
                   <th class="px-4 py-3 text-center text-white text-md  uppercase font-semibold border-r border-white/10">
@@ -2348,7 +2348,7 @@ export default function DailyReports() {
                         Meta Leads
                       </th>
                       <th style="padding:11px 14px;text-align:center;color:#f5d9a0;font-size:14px;letter-spacing:1.5px;text-transform:uppercase;border-right:1px solid rgba(255,255,255,0.12);">
-                        Fed Leads
+                        Additional Leads
                       </th>
                     </Show>
                     <th style="padding:11px 14px;text-align:center;color:#fff;font-size:14px;letter-spacing:1.5px;text-transform:uppercase;border-right:1px solid rgba(255,255,255,0.12);">
