@@ -78,30 +78,55 @@ const doRefresh = () => {
             try { refreshData = await refreshRes.json(); } catch {}
 
             if (!refreshRes.ok) {
-                throw new Error(
+                const err = new Error(
                     refreshData?.detail || refreshData?.message || "Token refresh failed"
                 );
+                err.status = refreshRes.status;
+                throw err;
             }
 
-            const newToken = refreshData?.access ?? refreshData?.access_token;
+            // The reply is in the API's usual envelope:
+            //   { success, message, data: { access, refresh } }
+            // (checked against prod, 25 Dec 2026). This used to read `access`
+            // off the TOP level, found nothing, and so treated every refresh
+            // as failed: everyone was logged out the moment their first
+            // access token (60 min) ran out. A bare { access } is still read.
+            const body = refreshData?.data ?? refreshData;
+            const newToken = body?.access ?? body?.access_token;
             if (!newToken) throw new Error("No access token in refresh response");
+            // Refresh tokens rotate: each refresh hands back a new one, whose
+            // 7-day clock starts now. Keeping the login's one would end every
+            // session 7 days after login however active it was.
+            const newRefresh = body?.refresh ?? body?.refresh_token;
 
             const updatedAuth = {
                 ...latestAuth,
                 token: newToken,
+                refreshToken: newRefresh || latestAuth.refreshToken,
                 tokenExpiresAt: getTokenExpiry(newToken),
             };
             localStorage.setItem("auth", JSON.stringify(updatedAuth));
 
             try {
                 const ch = new BroadcastChannel("token_refresh");
-                ch.postMessage({ type: "TOKEN_REFRESHED", token: newToken });
+                // tokenExpiresAt too: the listener writes it back, and an
+                // absent one switched off the early refresh in that tab.
+                ch.postMessage({
+                    type: "TOKEN_REFRESHED",
+                    token: newToken,
+                    tokenExpiresAt: updatedAuth.tokenExpiresAt,
+                });
                 ch.close();
             } catch {}
 
         } catch (err) {
             console.error("[api] Refresh failed:", err.message);
-            softLogout("refresh_failed");
+            // Only the server REFUSING the refresh token ends the session. A
+            // network blip (fetch throws TypeError) or a 5xx says nothing
+            // about the token: keep the session, and the next request tries
+            // the refresh again.
+            const transient = err instanceof TypeError || err.status >= 500;
+            if (!transient) softLogout("refresh_failed");
             throw err;
         } finally {
             refreshPromise = null;
@@ -157,10 +182,13 @@ export async function api(rawEndpoint, options = {}) {
     if (isTokenExpiredOrExpiringSoon(auth) && auth?.refreshToken) {
         try {
             await doRefresh();
-            auth = JSON.parse(localStorage.getItem("auth") || "null");
         } catch {
-            return;
+            // Refused → doRefresh has logged out; stop. A transient failure
+            // leaves the session: go on with the current token, which is
+            // refreshed up to 30 s early and so may well still be good.
+            if (!localStorage.getItem("auth")) return;
         }
+        auth = JSON.parse(localStorage.getItem("auth") || "null");
     }
 
     const makeRequest = (token, ep = endpoint) =>
@@ -238,7 +266,8 @@ export async function api(rawEndpoint, options = {}) {
         // Envelope discipline: some endpoints return HTTP 200 with
         // { success:false, message, error:{ detail } }. Surface that as an
         // error so callers don't silently treat a failure as data. Bodies
-        // without a `success` field (e.g. /auth/refresh) are unaffected.
+        // without a `success` field are unaffected. (/auth/refresh/ IS
+        // enveloped, but doRefresh reads it itself, not through here.)
         if (data && data.success === false) {
             const err = new Error(
                 data.error?.detail || data.message || "Request failed",
